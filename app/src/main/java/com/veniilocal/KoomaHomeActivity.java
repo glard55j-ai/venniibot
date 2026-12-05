@@ -88,7 +88,7 @@ public final class KoomaHomeActivity extends Activity {
             robotState = "Lecture expirée";
             lastStatusValid = false;
             robotBattery = "—";
-            lastCheck = "Dernière lecture expirée : appuie sur « Lire l'état » pour actualiser.";
+            lastCheck = "Dernière lecture expirée : actualise l'état avant toute commande.";
             lastReadElapsed = 0;
             if (safetyCheck != null) safetyCheck.setChecked(false);
             refreshStatusViews();
@@ -291,7 +291,7 @@ public final class KoomaHomeActivity extends Activity {
         add(summary, readButton, 12);
         readButton.setOnClickListener(v -> readRobotStatus());
         android.widget.Switch live = new android.widget.Switch(this);
-        live.setText("Actualisation automatique (15 s)");
+        live.setText("Actualisation automatique (env. 15 s)");
         live.setTextColor(INK);
         live.setChecked(automaticStatus);
         live.setOnCheckedChangeListener((v, enabled) -> {
@@ -401,8 +401,9 @@ public final class KoomaHomeActivity extends Activity {
         work.execute(() -> {
             String feedback;
             try {
-                bindToRobotWifi();
-                VeniiClient.StartResult result = VeniiClient.commandOnce(code);
+                Network network = findRobotWifi(false);
+                if (network == null) throw new IllegalStateException("Wi-Fi non disponible");
+                VeniiClient.StartResult result = VeniiClient.commandOnce(network, code);
                 String before = result.before == null ? "—" : result.before.generalState;
                 String after = result.after == null ? "indisponible" : result.after.generalState;
                 feedback = label + " : commande " + code + " envoyée une fois. État avant : "
@@ -423,20 +424,6 @@ public final class KoomaHomeActivity extends Activity {
                 scheduleAutoRead(1500);
             });
         });
-    }
-
-    private void bindToRobotWifi() {
-        ConnectivityManager cm =
-            (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) throw new IllegalStateException("Wi-Fi non disponible");
-        for (Network network : cm.getAllNetworks()) {
-            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                cm.bindProcessToNetwork(network);
-                return;
-            }
-        }
-        throw new IllegalStateException("Connecte le téléphone au Wi-Fi du robot");
     }
 
     private Network findRobotWifi(boolean strict) {
