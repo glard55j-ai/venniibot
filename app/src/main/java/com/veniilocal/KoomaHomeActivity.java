@@ -52,6 +52,30 @@ public final class KoomaHomeActivity extends Activity {
     private String robotBattery = "—";
     private String lastCheck = "Touchez « Lire l'état » pour interroger le robot.";
     private boolean checking;
+    private boolean foreground;
+    private boolean automaticStatus = true;
+    private TextView stateView, batteryView, checkView;
+    private Button readButton;
+    private final Runnable autoRead = this::runAutoRead;
+    private void runAutoRead() {
+        if (!foreground || destroyed || selectedTab != 2 || !automaticStatus) return;
+        if (checking || sendingCommand || (safetyCheck != null && safetyCheck.isChecked())) {
+            scheduleAutoRead(15000);
+            return;
+        }
+        Network network = findRobotWifi(true);
+        if (network == null) {
+            robotState = "Hors connexion";
+            robotBattery = "—";
+            lastStatusValid = false;
+            lastReadElapsed = 0;
+            lastCheck = "Connecte le téléphone au Wi-Fi du N1 Max (192.168.78.x).";
+            refreshStatusViews();
+            scheduleAutoRead(15000);
+            return;
+        }
+        readRobotStatus(network, true);
+    }
     private boolean sendingCommand;
     private boolean destroyed;
     private boolean lastStatusValid;
@@ -66,13 +90,16 @@ public final class KoomaHomeActivity extends Activity {
             robotBattery = "—";
             lastCheck = "Dernière lecture expirée : appuie sur « Lire l'état » pour actualiser.";
             lastReadElapsed = 0;
-            if (selectedTab == 2) selectTab(2);
+            if (safetyCheck != null) safetyCheck.setChecked(false);
+            refreshStatusViews();
         }
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         drafts = new KoomaDraftStore(this);
+        automaticStatus = getSharedPreferences("kooma_live_status", MODE_PRIVATE)
+            .getBoolean("enabled", true);
         getWindow().setStatusBarColor(Color.WHITE);
         getWindow().setNavigationBarColor(Color.BLACK);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
@@ -202,6 +229,7 @@ public final class KoomaHomeActivity extends Activity {
     }
 
     private void selectTab(int index) {
+        if (index != 2) handler.removeCallbacks(autoRead);
         selectedTab = index;
         for (int i = 0; i < navItems.length; i++) {
             boolean active = i == index;
@@ -217,6 +245,7 @@ public final class KoomaHomeActivity extends Activity {
         else if (index == 2) showRobot();
         else if (index == 3) showHistory();
         else showSettings();
+        if (index == 2) scheduleAutoRead(1000);
     }
 
     private void sectionTitle(String main, String caption) {
@@ -224,12 +253,22 @@ public final class KoomaHomeActivity extends Activity {
         add(contents, text(caption, 13, SUBTLE, false), 8);
     }
 
+    private boolean canOpenNetworkScreen() {
+        if (sendingCommand || checking) {
+            android.widget.Toast.makeText(this, "Une lecture ou commande est en cours. Réessaie après sa fin.",
+                android.widget.Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        handler.removeCallbacks(autoRead);
+        return true;
+    }
+
     private void openExistingControls() {
-        startActivity(new Intent(this, MainActivity.class));
+        if (canOpenNetworkScreen()) startActivity(new Intent(this, MainActivity.class));
     }
 
     private void openExistingMap() {
-        startActivity(new Intent(this, MapActivity.class));
+        if (canOpenNetworkScreen()) startActivity(new Intent(this, MapActivity.class));
     }
 
     private void showRobot() {
@@ -241,13 +280,28 @@ public final class KoomaHomeActivity extends Activity {
         contents.addView(robot, picture);
 
         LinearLayout summary = card();
-        add(summary, text("État : " + robotState, 17, DARK_GREEN, true), 0);
-        add(summary, text("Batterie estimée : " + robotBattery, 14, SUBTLE, false), 6);
-        add(summary, text(lastCheck, 12, SUBTLE, false), 8);
-        Button read = button(checking ? "Lecture en cours…" : "Actualiser l'état du robot", true);
-        read.setEnabled(!checking && !sendingCommand);
-        add(summary, read, 12);
-        read.setOnClickListener(v -> readRobotStatus());
+        stateView = text("État : " + robotState, 17, DARK_GREEN, true);
+        batteryView = text("Batterie estimée : " + robotBattery, 14, SUBTLE, false);
+        checkView = text(lastCheck, 12, SUBTLE, false);
+        add(summary, stateView, 0);
+        add(summary, batteryView, 6);
+        add(summary, checkView, 8);
+        readButton = button(checking ? "Lecture en cours…" : "Actualiser l'état du robot", true);
+        readButton.setEnabled(!checking && !sendingCommand);
+        add(summary, readButton, 12);
+        readButton.setOnClickListener(v -> readRobotStatus());
+        android.widget.Switch live = new android.widget.Switch(this);
+        live.setText("Actualisation automatique (15 s)");
+        live.setTextColor(INK);
+        live.setChecked(automaticStatus);
+        live.setOnCheckedChangeListener((v, enabled) -> {
+            automaticStatus = enabled;
+            getSharedPreferences("kooma_live_status", MODE_PRIVATE).edit()
+                .putBoolean("enabled", enabled).apply();
+            scheduleAutoRead(1000);
+        });
+        add(summary, live, 12);
+        add(summary, text("Lecture seule, uniquement sur cet écran et le Wi-Fi local compatible. En cas d'échec, nouvelle tentative espacée.", 12, SUBTLE, false), 6);
         add(contents, summary, 12);
 
         LinearLayout control = card();
@@ -334,7 +388,8 @@ public final class KoomaHomeActivity extends Activity {
     }
 
     private void executeHomeCommand(int code, String label) {
-        if (sendingCommand) return;
+        if (sendingCommand || checking) return;
+        handler.removeCallbacks(autoRead);
         sendingCommand = true;
         lastStatusValid = false;
         lastReadElapsed = 0L;
@@ -363,8 +418,9 @@ public final class KoomaHomeActivity extends Activity {
                 robotState = "À actualiser";
                 lastCheck = message;
                 if (selectedTab == 2) selectTab(2);
-                new AlertDialog.Builder(this).setTitle("Résultat de la commande")
+                if (foreground) new AlertDialog.Builder(this).setTitle("Résultat de la commande")
                     .setMessage(message).setPositiveButton("OK", null).show();
+                scheduleAutoRead(1500);
             });
         });
     }
@@ -383,49 +439,103 @@ public final class KoomaHomeActivity extends Activity {
         throw new IllegalStateException("Connecte le téléphone au Wi-Fi du robot");
     }
 
+    private Network findRobotWifi(boolean strict) {
+        ConnectivityManager cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return null;
+        Network fallback = null;
+        for (Network network : cm.getAllNetworks()) {
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+            if (fallback == null) fallback = network;
+            android.net.LinkProperties properties = cm.getLinkProperties(network);
+            if (properties == null) continue;
+            for (android.net.LinkAddress address : properties.getLinkAddresses()) {
+                byte[] bytes = address.getAddress().getAddress();
+                if (bytes.length == 4 && (bytes[0] & 255) == 192 &&
+                    (bytes[1] & 255) == 168 && (bytes[2] & 255) == 78) return network;
+            }
+        }
+        return strict ? null : fallback;
+    }
+
+    private void scheduleAutoRead(long delay) {
+        handler.removeCallbacks(autoRead);
+        if (foreground && !destroyed && automaticStatus && selectedTab == 2)
+            handler.postDelayed(autoRead, delay);
+    }
+
+    private void refreshStatusViews() {
+        if (selectedTab != 2 || stateView == null) return;
+        stateView.setText("État : " + robotState);
+        batteryView.setText("Batterie estimée : " + robotBattery);
+        checkView.setText(lastCheck);
+        readButton.setText(checking ? "Lecture en cours…" : "Actualiser l'état du robot");
+        readButton.setEnabled(!checking && !sendingCommand);
+    }
+
     private void readRobotStatus() {
-        if (checking || sendingCommand) return;
+        readRobotStatus(findRobotWifi(false), false);
+    }
+
+    private void readRobotStatus(Network network, boolean automatic) {
+        if (checking || sendingCommand || destroyed) return;
+        handler.removeCallbacks(autoRead);
+        if (network == null) {
+            robotState = "Hors connexion";
+            robotBattery = "—";
+            lastStatusValid = false;
+            lastReadElapsed = 0;
+            lastCheck = "Connecte le téléphone au Wi-Fi du robot.";
+            if (safetyCheck != null) safetyCheck.setChecked(false);
+            refreshStatusViews();
+            scheduleAutoRead(30000);
+            return;
+        }
         checking = true;
-        robotState = "Lecture en cours";
         lastStatusValid = false;
-        lastReadElapsed = 0L;
+        lastReadElapsed = 0;
+        robotState = "Lecture en cours";
         robotBattery = "—";
-        lastCheck = "Interrogation locale en cours. Aucune commande de mouvement envoyée.";
-        selectTab(2);
+        lastCheck = (automatic ? "Actualisation automatique" : "Interrogation manuelle")
+            + " • lecture seule.";
+        refreshStatusViews();
         work.execute(() -> {
             String state = "Lecture impossible", battery = "—", info;
             boolean valid = false;
             try {
-                bindToRobotWifi();
-                VeniiClient.Status report = VeniiClient.readStatus();
+                VeniiClient.Status report = VeniiClient.readStatus(network);
                 state = stateText(report.generalState);
                 valid = report.generalState != null && report.generalState.matches("[0-9]{1,4}");
                 String value = report.powerReport;
                 try {
                     int percent = Integer.parseInt(value);
                     if (percent >= 0 && percent <= 100) battery = percent + " % (code 60)";
-                } catch (Exception ignored) { /* Raw battery format not confirmed. */ }
-                info = "Dernière lecture réussie. Ces valeurs pourront expirer ; relire avant toute action.";
+                } catch (Exception ignored) { }
+                info = valid ? "Dernière lecture : " + java.text.DateFormat.getTimeInstance(
+                    java.text.DateFormat.MEDIUM).format(new java.util.Date()) + " • Wi-Fi local"
+                    : "Réponse reçue, mais état 888 non interprétable.";
             } catch (Exception failure) {
-                info = failure instanceof IllegalStateException ? failure.getMessage()
-                    : "Connexion non établie. Vérifie le Wi-Fi du N1 Max puis réessaie.";
+                info = "Robot non joignable. Vérifie sa connexion Wi-Fi.";
             }
             final boolean succeeded = valid;
-            final boolean rawStatusValid = valid;
             final String stateText = state, batteryText = battery, detail = info;
             runOnUiThread(() -> {
                 if (destroyed) return;
                 robotState = stateText;
-                robotBattery = batteryText;
+                robotBattery = succeeded ? batteryText : "—";
                 lastCheck = detail;
                 checking = false;
-                lastStatusValid = rawStatusValid;
+                lastStatusValid = succeeded;
                 handler.removeCallbacks(expireStatus);
                 if (succeeded) {
                     lastReadElapsed = android.os.SystemClock.elapsedRealtime();
                     handler.postDelayed(expireStatus, 60000);
-                } else lastReadElapsed = 0;
-                if (selectedTab == 2) selectTab(2);
+                } else {
+                    lastReadElapsed = 0;
+                    if (safetyCheck != null) safetyCheck.setChecked(false);
+                }
+                refreshStatusViews();
+                scheduleAutoRead(succeeded ? 15000 : 30000);
             });
         });
     }
@@ -733,14 +843,22 @@ public final class KoomaHomeActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
         expireStatus.run();
         // Reflect any changes to local zone drafts after returning from Cartographie.
         if (contents != null && (selectedTab == 0 || selectedTab == 2))
             selectTab(selectedTab);
     }
 
+    @Override protected void onPause() {
+        foreground = false;
+        handler.removeCallbacks(autoRead);
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
         destroyed = true;
+        handler.removeCallbacks(autoRead);
         handler.removeCallbacks(expireStatus);
         work.shutdownNow();
         super.onDestroy();
