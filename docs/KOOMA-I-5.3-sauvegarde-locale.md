@@ -1,0 +1,9 @@
+# KOOMA-I 5.3 — Sauvegarde cartographique locale
+
+Une grille décodée, issue d'une écoute ou d'un import volontaire, peut être sauvegardée, rouverte et supprimée dans Cartographie → Ma carte sauvegardée. Un seul emplacement privé dans getNoBackupFilesDir, sans upload ni sauvegarde cloud Android. Confirmation avant remplacement ou suppression. Format KMP1 : dimensions, date de sauvegarde, octets originaux et SHA-256 (intégrité, pas chiffrement). Limite 4 Mio de cellules. AtomicFile pour l'écriture et relecture de contrôle. Pas de sauvegarde automatique. Les métadonnées géométriques facultatives (résolution et origine) ne sont pas conservées dans ce premier format ; aucune zone ni interprétation physique n'est déduite. Une grille restaurée est explicitement marquée « PAS EN DIRECT ». Les données disparaissent en cas de désinstallation/effacement des données de l'application.
+
+## Poursuite de l'analyse du protocole
+
+Réinspection de l'APK utilisateur Venii 1.2.9 : la méthode DeviceSweepVeniiActivity$h.a contient le code 1707 (offset DEX 10), appelle Integer.valueOf à 29 puis c/y/c/j/a.a à 33 et c/y/c/j/d.a à 52. CustomSettingsVeniiActivity$a.a utilise le code 1707 à 42, Integer.valueOf à 55 et les mêmes méthodes à 59 et 72. Ces appels associent le code à une valeur et à un réglage de l'interface ; ils ne démontrent pas une demande passive de carte. Les codes 1219/1220 restent des rapports entrants identifiés, pas des requêtes confirmées. Aucun nouveau message robot n'est envoyé dans cette version. Le déclencheur précis de transmission et la sémantique du binaire 1220 restent à établir. La présence du robot est nécessaire pour une validation matérielle.
+
+Tests : MapSnapshotSelfTest (aller-retour, contenu altéré, dimensions excessives, troncature, données supplémentaires), intégrés à GitHub Actions. Une réussite CI ne valide pas la réception de carte sur le robot.
