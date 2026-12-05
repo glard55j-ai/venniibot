@@ -16,7 +16,8 @@ public final class RobotObservationHistory {
         public int firstBattery, lastBattery, samples, end;
         private Session(long start, int battery) {
             this.start = this.last = start;
-            this.firstBattery = this.lastBattery = battery;
+            this.firstBattery = battery;
+            this.lastBattery = -1;
             this.samples = 1;
         }
     }
@@ -79,7 +80,7 @@ public final class RobotObservationHistory {
             active.samples++;
             if (battery >= 0) {
                 if (active.firstBattery < 0) active.firstBattery = battery;
-                active.lastBattery = battery;
+                else active.lastBattery = battery;
             }
         }
         previousState = state;
