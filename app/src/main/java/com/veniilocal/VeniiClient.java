@@ -182,6 +182,8 @@ public final class VeniiClient {
         private final java.util.TreeMap<Integer, Integer> sizes = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, String> kinds = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, String> payloads = new java.util.TreeMap<>();
+        private final java.util.TreeMap<Integer, Integer> payloadRanks = new java.util.TreeMap<>();
+        private int mapEntityMessages, binaryMapMessages;
         private int frames, items, omitted;
         private String end = "En cours";
         private static boolean candidate(int id) {
@@ -228,8 +230,33 @@ public final class VeniiClient {
             String raw = content == null || content == JSONObject.NULL ? "" : String.valueOf(content);
             kinds.put(id, safeShape(content));
             sizes.put(id, raw.getBytes(StandardCharsets.UTF_8).length);
-            // Raw data are retained ONLY for known candidate map IDs, and exported solely by choice.
-            if (mapPayload(id) && raw.length() > 0 && raw.length() <= 500000) payloads.put(id, raw);
+            // Venii 1.2.9 receives 1219 as MapEntity JSON and 1220 as Base64 binary
+            // on both TCP and MQTT. These are incoming reports, NOT known query commands.
+            if (mapPayload(id) && !raw.isEmpty() && raw.length() <= 500000) {
+                int rank = 0;
+                if (id == 1219) {
+                    try {
+                        if (MapDocumentParser.find(raw) != null) {
+                            mapEntityMessages++;
+                            rank = 2;
+                        }
+                    } catch (Exception malformed) { /* incomplete or incompatible JSON */ }
+                } else if (id == 1220) {
+                    try {
+                        // Android Base64 supports the wrapped form seen in Venii's decoder.
+                        byte[] decoded = android.util.Base64.decode(raw.trim(), android.util.Base64.DEFAULT);
+                        if (decoded.length > 0) {
+                            binaryMapMessages++;
+                            rank = 1;
+                        }
+                    } catch (IllegalArgumentException malformed) { /* not Base64 */ }
+                }
+                // Preserve an earlier structured map when a later empty/incomplete report arrives.
+                if (rank >= payloadRanks.getOrDefault(id, -1)) {
+                    payloadRanks.put(id, rank);
+                    payloads.put(id, raw);
+                }
+            }
         }
         public boolean hasPayload() { return !payloads.isEmpty(); }
         public String rawPayloads() {
@@ -261,11 +288,17 @@ public final class VeniiClient {
                 b.append("\n");
             }
             b.append("1600/1707 ne prouvent pas qu'une carte soit disponible.\n");
+            b.append("Formats identifiés dans l'APK Venii 1.2.9 :\n");
+            b.append("1219 : ").append(mapEntityMessages)
+                .append(" objet(s) avec largeur, hauteur et champ map ; décodage à vérifier.\n");
+            b.append("1220 : ").append(binaryMapMessages)
+                .append(" contenu(s) Base64 décodable(s) en octets ; format binaire de carte non validé.\n");
+            b.append("Ces codes sont traités en réception par Venii ; aucune requête de carte inconnue n'est envoyée.\n");
             b.append("Autres codes : ");
             for (Map.Entry<Integer,Integer> entry : counts.entrySet())
                 if (!profiled(entry.getKey())) b.append(entry.getKey()).append("×").append(entry.getValue()).append(" ");
             if (omitted>0) b.append(" • éléments non listés : ").append(omitted);
-            b.append("\nContenus carte conservés en mémoire : ").append(payloads.size()).append(" (dernière valeur bornée par code).");
+            b.append("\nContenus carte conservés en mémoire : ").append(payloads.size()).append(" (contenu borné le mieux reconnu par code).");
             return b.toString();
         }
     }
