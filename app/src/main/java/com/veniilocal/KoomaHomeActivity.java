@@ -42,6 +42,7 @@ public final class KoomaHomeActivity extends Activity {
     private static final int LINE = Color.rgb(231, 239, 236);
     private final ExecutorService work = Executors.newSingleThreadExecutor();
     private KoomaDraftStore drafts;
+    private RobotObservationHistory history;
 
     private LinearLayout contents, navbar;
     private TextView[] navSymbols = new TextView[5];
@@ -70,6 +71,7 @@ public final class KoomaHomeActivity extends Activity {
             lastStatusValid = false;
             lastReadElapsed = 0;
             lastCheck = "Connecte le téléphone au Wi-Fi du N1 Max (192.168.78.x).";
+            closeObservation();
             refreshStatusViews();
             scheduleAutoRead(15000);
             return;
@@ -90,6 +92,7 @@ public final class KoomaHomeActivity extends Activity {
             robotBattery = "—";
             lastCheck = "Dernière lecture expirée : actualise l'état avant toute commande.";
             lastReadElapsed = 0;
+            closeObservation();
             if (safetyCheck != null) safetyCheck.setChecked(false);
             refreshStatusViews();
         }
@@ -98,6 +101,9 @@ public final class KoomaHomeActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         drafts = new KoomaDraftStore(this);
+        history = RobotObservationHistory.decode(getSharedPreferences("kooma_observations_v1", MODE_PRIVATE)
+            .getString("history", ""));
+        saveHistory();
         automaticStatus = getSharedPreferences("kooma_live_status", MODE_PRIVATE)
             .getBoolean("enabled", true);
         getWindow().setStatusBarColor(Color.WHITE);
@@ -229,7 +235,10 @@ public final class KoomaHomeActivity extends Activity {
     }
 
     private void selectTab(int index) {
-        if (index != 2) handler.removeCallbacks(autoRead);
+        if (index != 2) {
+            handler.removeCallbacks(autoRead);
+            if (selectedTab == 2) closeObservation();
+        }
         selectedTab = index;
         for (int i = 0; i < navItems.length; i++) {
             boolean active = i == index;
@@ -401,10 +410,12 @@ public final class KoomaHomeActivity extends Activity {
         if (selectedTab == 2) selectTab(2);
         work.execute(() -> {
             String feedback;
+            VeniiClient.Status observedAfter = null;
             try {
                 Network network = findRobotWifi(false);
                 if (network == null) throw new IllegalStateException("Wi-Fi non disponible");
                 VeniiClient.StartResult result = VeniiClient.commandOnce(network, code);
+                observedAfter = result.after;
                 String before = result.before == null ? "—" : result.before.generalState;
                 String after = result.after == null ? "indisponible" : result.after.generalState;
                 feedback = label + " : commande " + code + " envoyée une fois. État avant : "
@@ -414,8 +425,12 @@ public final class KoomaHomeActivity extends Activity {
                     + "avant de réessayer ; ne suppose pas que l'ordre a échoué.";
             }
             final String message = feedback;
+            final VeniiClient.Status actualAfter = observedAfter;
             runOnUiThread(() -> {
                 if (destroyed) return;
+                if (foreground && selectedTab == 2 && actualAfter != null)
+                    recordObservation(actualAfter.generalState, actualAfter.powerReport);
+                else closeObservation();
                 sendingCommand = false;
                 robotState = "À actualiser";
                 lastCheck = message;
@@ -474,6 +489,7 @@ public final class KoomaHomeActivity extends Activity {
             lastStatusValid = false;
             lastReadElapsed = 0;
             lastCheck = "Connecte le téléphone au Wi-Fi du robot.";
+            closeObservation();
             if (safetyCheck != null) safetyCheck.setChecked(false);
             refreshStatusViews();
             scheduleAutoRead(30000);
@@ -490,8 +506,11 @@ public final class KoomaHomeActivity extends Activity {
         work.execute(() -> {
             String state = "Lecture impossible", battery = "—", info;
             boolean valid = false;
+            String rawState = null, rawBattery = null;
             try {
                 VeniiClient.Status report = VeniiClient.readStatus(network);
+                rawState = report.generalState;
+                rawBattery = report.powerReport;
                 state = stateText(report.generalState);
                 valid = report.generalState != null && report.generalState.matches("[0-9]{1,4}");
                 String value = report.powerReport;
@@ -506,6 +525,7 @@ public final class KoomaHomeActivity extends Activity {
                 info = "Robot non joignable. Vérifie sa connexion Wi-Fi.";
             }
             final boolean succeeded = valid;
+            final String observedState = rawState, observedBattery = rawBattery;
             final String stateText = state, batteryText = battery, detail = info;
             runOnUiThread(() -> {
                 if (destroyed) return;
@@ -514,6 +534,9 @@ public final class KoomaHomeActivity extends Activity {
                 lastCheck = detail;
                 checking = false;
                 lastStatusValid = succeeded;
+                if (succeeded && foreground && selectedTab == 2)
+                    recordObservation(observedState, observedBattery);
+                else closeObservation();
                 handler.removeCallbacks(expireStatus);
                 if (succeeded) {
                     lastReadElapsed = android.os.SystemClock.elapsedRealtime();
@@ -598,16 +621,101 @@ public final class KoomaHomeActivity extends Activity {
         });
     }
 
+    private void saveHistory() {
+        if (history == null) return;
+        getSharedPreferences("kooma_observations_v1", MODE_PRIVATE).edit()
+            .putString("history", history.encode()).apply();
+    }
+
+    private void closeObservation() {
+        if (history != null && history.gap(System.currentTimeMillis())) saveHistory();
+    }
+
+    private void recordObservation(String rawState, String rawBattery) {
+        if (history == null) return;
+        if (rawState == null || !rawState.matches("[0-9]{1,4}")) {
+            closeObservation();
+            return;
+        }
+        int battery = -1;
+        try { battery = Integer.parseInt(rawBattery); } catch (Exception ignored) { }
+        history.observe(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime(),
+            Integer.parseInt(rawState), battery);
+        saveHistory();
+    }
+
+    private String historyDate(long time) {
+        return java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+            java.text.DateFormat.SHORT, Locale.FRANCE).format(new java.util.Date(time));
+    }
+
+    private String historyDuration(long millis) {
+        long seconds = millis / 1000;
+        return String.format(Locale.FRANCE, "%d h %02d min %02d s",
+            seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    }
+
     private void showHistory() {
-        sectionTitle("Historique", "Retrouve les observations enregistrées pendant tes essais.");
-        LinearLayout card = card();
-        add(card, text("Historique de nettoyage", 18, INK, true), 0);
-        add(card, text("Aucune synchronisation automatique des anciens nettoyages n'est encore disponible. Nous ne présentons donc pas de fausses durées, cartes ou consommations.", 13, SUBTLE, false), 9);
-        Button open = button("Aller aux réglages avancés", false);
-        add(card, open, 16);
-        open.setOnClickListener(v -> selectTab(4));
-        add(contents, card, 18);
-        add(contents, text("Les observations techniques restent accessibles dans Réglages → Fonctions avancées.", 12, SUBTLE, false), 14);
+        sectionTitle("Historique", "Observations locales du N1 Max");
+        LinearLayout intro = card();
+        add(intro, text("Sessions de nettoyage observées", 18, INK, true), 0);
+        add(intro, text("Les sessions sont construites à partir des états réellement reçus sur l'onglet Robot. La durée estimée additionne seulement les intervalles entre deux lectures de nettoyage consécutives (au plus 60 s). Aucune durée réelle totale ni activité hors connexion n'est supposée.", 12, SUBTLE, false), 7);
+        add(contents, intro, 12);
+        if (history.sessions().isEmpty()) {
+            LinearLayout empty = card();
+            add(empty, text("Aucune session observée", 17, DARK_GREEN, true), 0);
+            add(empty, text("Connecte le robot et laisse l'onglet Robot ouvert pendant un nettoyage réel. Aucune donnée n'est créée artificiellement.", 13, SUBTLE, false), 8);
+            Button robot = button("Ouvrir le robot", true);
+            robot.setOnClickListener(v -> selectTab(2));
+            add(empty, robot, 10);
+            add(contents, empty, 10);
+        } else {
+            for (RobotObservationHistory.Session session : history.sessions()) {
+                LinearLayout item = card();
+                add(item, text(historyDate(session.start), 16, INK, true), 0);
+                String end = session.end == RobotObservationHistory.EXIT_OBSERVED
+                    ? "Sortie du nettoyage observée"
+                    : session.end == RobotObservationHistory.OPEN ? "Observation ouverte"
+                    : "Observation interrompue";
+                add(item, text(end, 12, DARK_GREEN, true), 5);
+                add(item, text("Dernière observation : " + historyDate(session.last)
+                    + " • " + session.samples + " lecture(s)", 12, SUBTLE, false), 6);
+                add(item, text("Durée estimée observée : " + (session.cleaningMs > 0
+                    ? historyDuration(session.cleaningMs) : "non mesurable"), 14, INK, false), 8);
+                String battery = "Variation de batterie : indisponible";
+                if (session.firstBattery >= 0 && session.lastBattery >= 0 && session.samples > 1)
+                    battery = "Batterie estimée : " + session.firstBattery + " % → "
+                        + session.lastBattery + " % (" + String.format(Locale.FRANCE, "%+d",
+                        session.lastBattery - session.firstBattery) + " points)";
+                add(item, text(battery, 13, SUBTLE, false), 6);
+                add(contents, item, 9);
+            }
+        }
+        LinearLayout journal = card();
+        add(journal, text("Événements observés", 18, INK, true), 0);
+        if (history.events().isEmpty())
+            add(journal, text("Aucun changement d'état enregistré.", 13, SUBTLE, false), 8);
+        else {
+            for (RobotObservationHistory.Event event : history.events()) {
+                String name = event.state == -1 ? "Observation interrompue"
+                    : stateText(String.valueOf(event.state));
+                String battery = event.battery < 0 ? "" : " • " + event.battery + " % estimés";
+                add(journal, text(historyDate(event.time) + " • " + name + battery, 12, INK, false), 8);
+            }
+        }
+        add(contents, journal, 12);
+        add(contents, text("Historique limité aux 60 dernières sessions et 120 derniers événements observés. Stockage privé, sans cloud. Les durées et la batterie restent des estimations.", 12, SUBTLE, false), 12);
+        Button clear = button("Effacer l'historique local", false);
+        clear.setOnClickListener(v -> new AlertDialog.Builder(this)
+            .setTitle("Effacer l'historique ?")
+            .setMessage("Seules les observations de KOOMA-I sur ce téléphone seront supprimées. Aucune commande au robot.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Effacer", (d,w) -> {
+                history = new RobotObservationHistory();
+                saveHistory();
+                selectTab(3);
+            }).show());
+        add(contents, clear, 10);
     }
 
     private void showSettings() {
@@ -851,6 +959,7 @@ public final class KoomaHomeActivity extends Activity {
     @Override protected void onPause() {
         foreground = false;
         handler.removeCallbacks(autoRead);
+        closeObservation();
         super.onPause();
     }
 
