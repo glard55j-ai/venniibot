@@ -39,7 +39,9 @@ jobs:
             app/src/main/java/com/veniilocal/MapSnapshot.java \
             tools/MapSnapshotSelfTest.java \
             app/src/main/java/com/veniilocal/RobotObservationHistory.java \
-            tools/RobotObservationHistorySelfTest.java
+            tools/RobotObservationHistorySelfTest.java \
+            app/src/main/java/com/veniilocal/MapZones.java \
+            tools/MapZonesSelfTest.java
           java -cp /tmp/kooma-map-test MapPayloadInspectorSelfTest
           java -cp /tmp/kooma-map-test MapGridDecoderSelfTest
           java -cp /tmp/kooma-map-test MapGridRasterizerSelfTest
@@ -50,6 +52,7 @@ jobs:
           java -cp /tmp/kooma-map-test MapCandidateMemorySelfTest
           java -cp /tmp/kooma-map-test MapSnapshotSelfTest
           java -cp /tmp/kooma-map-test RobotObservationHistorySelfTest
+          java -cp /tmp/kooma-map-test MapZonesSelfTest
       - name: Compiler APK debug
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
