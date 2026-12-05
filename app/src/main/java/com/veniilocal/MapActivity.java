@@ -66,6 +66,7 @@ public final class MapActivity extends Activity {
     private LinearLayout technicalPanel;
     private byte[] activeCells;
     private int activeWidth, activeHeight, turns, paletteMode;
+    private double activeResolution = Double.NaN, activeXMin = Double.NaN, activeYMin = Double.NaN;
 
 
     @Override public void onCreate(Bundle state) {
@@ -467,6 +468,7 @@ public final class MapActivity extends Activity {
 
     private void setActiveGrid(byte[] cells, int width, int height) {
         activeCells = cells;
+        activeResolution = activeXMin = activeYMin = Double.NaN;
         mapView.setZoom(1f);
         activeWidth = width;
         activeHeight = height;
@@ -642,6 +644,9 @@ public final class MapActivity extends Activity {
             if (destroyed) return;
             if (finalDecoded != null) {
                 setActiveGrid(finalDecoded.cells, finalDecoded.width, finalDecoded.height);
+                activeResolution = finalDecoded.resolution;
+                activeXMin = finalDecoded.xMin;
+                activeYMin = finalDecoded.yMin;
                 statistics.setText(finalDecoded.analysis);
                 heading.setText("GRILLE DÉCODÉE — sens des octets inconnu");
                 metadata.setText(finalDecoded.info);
@@ -674,7 +679,12 @@ public final class MapActivity extends Activity {
         final byte[] cells;
         final int width, height;
         final String analysis, info;
-        DecodedMap(byte[] cells, int width, int height, String analysis, String info) {
+        final double resolution, xMin, yMin;
+        DecodedMap(byte[] cells, int width, int height, String analysis, String info,
+                   double resolution, double xMin, double yMin) {
+            this.resolution = resolution;
+            this.xMin = xMin;
+            this.yMin = yMin;
             this.cells = cells;
             this.width = width;
             this.height = height;
@@ -700,7 +710,8 @@ public final class MapActivity extends Activity {
                 + optionalNumber(obj, "resolution")
                 + optionalNumber(obj, "x_min")
                 + optionalNumber(obj, "y_min");
-        return new DecodedMap(cells, width, height, analysis, info);
+        return new DecodedMap(cells, width, height, analysis, info,
+            rawNumber(obj, "resolution"), rawNumber(obj, "x_min"), rawNumber(obj, "y_min"));
     }
 
     private String readBounded(Uri uri) throws Exception {
@@ -725,6 +736,19 @@ public final class MapActivity extends Activity {
         if (!Double.isFinite(number) || number != Math.rint(number) || number < 1 || number > 4194304)
             throw new IllegalArgumentException("Champ " + key + " invalide");
         return (int)number;
+    }
+
+    private static double rawNumber(JSONObject obj, String key) {
+        Object value = obj.opt(key);
+        if (!(value instanceof Number)) return Double.NaN;
+        double number = ((Number)value).doubleValue();
+        return Double.isFinite(number) ? number : Double.NaN;
+    }
+
+    private static String rawGeometry(double resolution, double xMin, double yMin) {
+        return (Double.isFinite(resolution) ? " • resolution (brut) : " + resolution : "")
+            + (Double.isFinite(xMin) ? " • x_min (brut) : " + xMin : "")
+            + (Double.isFinite(yMin) ? " • y_min (brut) : " + yMin : "");
     }
 
     private static String optionalNumber(JSONObject obj, String key) {
@@ -766,7 +790,7 @@ public final class MapActivity extends Activity {
     private void saveSnapshot() {
         if (capturing || analyzing || snapshotBusy || activeCells == null) return;
         final MapSnapshot snapshot = new MapSnapshot(activeWidth, activeHeight,
-            System.currentTimeMillis(), activeCells);
+            System.currentTimeMillis(), activeCells, activeResolution, activeXMin, activeYMin);
         snapshotBusy = true;
         updateCaptureButtons();
         io.execute(() -> {
@@ -782,6 +806,9 @@ public final class MapActivity extends Activity {
                     MapSnapshot verified = MapSnapshot.read(in);
                     saved = verified.width == snapshot.width && verified.height == snapshot.height
                         && verified.savedAt == snapshot.savedAt
+                        && Double.compare(verified.resolution, snapshot.resolution) == 0
+                        && Double.compare(verified.xMin, snapshot.xMin) == 0
+                        && Double.compare(verified.yMin, snapshot.yMin) == 0
                         && java.util.Arrays.equals(verified.cells, snapshot.cells);
                 }
             } catch (Exception failure) {
@@ -817,10 +844,14 @@ public final class MapActivity extends Activity {
                 if (destroyed) return;
                 if (loaded != null) {
                     setActiveGrid(loaded.cells, loaded.width, loaded.height);
+                    activeResolution = loaded.resolution;
+                    activeXMin = loaded.xMin;
+                    activeYMin = loaded.yMin;
                     heading.setText("GRILLE SAUVEGARDÉE — PAS EN DIRECT");
                     String date = java.text.DateFormat.getDateTimeInstance().format(
                         new java.util.Date(loaded.savedAt));
-                    metadata.setText(loaded.width + " × " + loaded.height + " cellules • enregistrée le " + date);
+                    metadata.setText(loaded.width + " × " + loaded.height + " cellules • enregistrée le " + date
+                        + rawGeometry(activeResolution, activeXMin, activeYMin));
                     statistics.setText(summary);
                     importResult.setText("Grille locale relue. Valeurs brutes, orientation et sens physiques non validés. Aucun contact avec le robot.");
                 }
