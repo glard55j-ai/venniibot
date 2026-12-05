@@ -8,8 +8,8 @@ android {
         applicationId 'com.veniilocal.app'
         minSdk 26
         targetSdk 36
-        versionCode 32
-        versionName '5.4-map-geometry'
+        versionCode 33
+        versionName '5.5-live-status'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
