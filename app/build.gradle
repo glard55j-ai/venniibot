@@ -8,8 +8,8 @@ android {
         applicationId 'com.veniilocal.app'
         minSdk 26
         targetSdk 36
-        versionCode 34
-        versionName '5.6-compact-controls'
+        versionCode 35
+        versionName '5.7-tracking-signals'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
