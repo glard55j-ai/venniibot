@@ -742,7 +742,8 @@ public final class MapActivity extends Activity {
 
     private void refreshSnapshotButtons() {
         if (snapshotStatus == null || deleteSnapshotButton == null) return;
-        boolean exists = snapshotFile().exists();
+        java.io.File base = snapshotFile().getBaseFile();
+        boolean exists = base.isFile() || new java.io.File(base.getPath() + ".bak").isFile();
         boolean idle = !capturing && !analyzing && !snapshotBusy;
         saveSnapshotButton.setEnabled(idle && activeCells != null);
         loadSnapshotButton.setEnabled(idle && exists);
