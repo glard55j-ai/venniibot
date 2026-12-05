@@ -274,81 +274,82 @@ public final class KoomaHomeActivity extends Activity {
     private void showRobot() {
         sectionTitle("Mon Veniibot N1 Max", "Commandes réelles • connexion locale");
 
+        LinearLayout summary = vertical(12);
+        summary.setBackground(outlined(Color.WHITE, 18, LINE));
+        LinearLayout overview = new LinearLayout(this);
+        overview.setGravity(Gravity.CENTER_VERTICAL);
         RobotPicture robot = new RobotPicture(this);
-        LinearLayout.LayoutParams picture = new LinearLayout.LayoutParams(-1, dp(164));
-        picture.topMargin = dp(3);
-        contents.addView(robot, picture);
-
-        LinearLayout summary = card();
-        stateView = text("État : " + robotState, 17, DARK_GREEN, true);
-        batteryView = text("Batterie estimée : " + robotBattery, 14, SUBTLE, false);
+        overview.addView(robot, new LinearLayout.LayoutParams(dp(78), dp(78)));
+        LinearLayout values = vertical(0);
+        values.setPadding(dp(10), 0, 0, 0);
+        stateView = text("État : " + robotState, 16, DARK_GREEN, true);
+        batteryView = text("Batterie estimée : " + robotBattery, 13, SUBTLE, false);
+        add(values, stateView, 0);
+        add(values, batteryView, 4);
+        overview.addView(values, new LinearLayout.LayoutParams(0, -2, 1f));
+        add(summary, overview, 0);
         checkView = text(lastCheck, 12, SUBTLE, false);
-        add(summary, stateView, 0);
-        add(summary, batteryView, 6);
-        add(summary, checkView, 8);
-        readButton = button(checking ? "Lecture en cours…" : "Actualiser l'état du robot", true);
+        add(summary, checkView, 4);
+        readButton = button(checking ? "Lecture en cours…" : "Actualiser l'état du robot", false);
+        readButton.setTextSize(13);
+        readButton.setMinHeight(dp(44));
+        readButton.setMinimumHeight(dp(44));
         readButton.setEnabled(!checking && !sendingCommand);
-        add(summary, readButton, 12);
+        add(summary, readButton, 8);
         readButton.setOnClickListener(v -> readRobotStatus());
-        android.widget.Switch live = new android.widget.Switch(this);
-        live.setText("Actualisation automatique (env. 15 s)");
-        live.setTextColor(INK);
-        live.setChecked(automaticStatus);
-        live.setOnCheckedChangeListener((v, enabled) -> {
-            automaticStatus = enabled;
-            getSharedPreferences("kooma_live_status", MODE_PRIVATE).edit()
-                .putBoolean("enabled", enabled).apply();
-            scheduleAutoRead(1000);
-        });
-        add(summary, live, 12);
-        add(summary, text("Lecture seule, uniquement sur cet écran et le Wi-Fi local compatible. En cas d'échec, nouvelle tentative espacée.", 12, SUBTLE, false), 6);
-        add(contents, summary, 12);
+        add(summary, text(automaticStatus ? "Actualisation automatique activée" : "Actualisation manuelle • réglable dans Réglages", 11, SUBTLE, false), 5);
+        add(contents, summary, 10);
 
-        LinearLayout control = card();
+        LinearLayout control = vertical(12);
+        control.setBackground(outlined(Color.WHITE, 18, LINE));
         add(control, text("Contrôler mon robot", 18, INK, true), 0);
-        add(control, text("Boutons réels : 1020 démarrer, 1060 pause, 1070 reprendre, 1050 retour à la base. "
-            + "Un ordre est transmis uniquement après lecture récente, contrôle de sécurité et confirmation.",
-            12, SUBTLE, false), 8);
 
         safetyCheck = new android.widget.CheckBox(this);
-        safetyCheck.setText("J'ai vérifié le pare-chocs, les capteurs, les escaliers et dégagé le sol.");
+        safetyCheck.setText("Pare-chocs, capteurs, escaliers et sol vérifiés.");
         safetyCheck.setTextColor(INK);
-        safetyCheck.setTextSize(13);
+        safetyCheck.setTextSize(12);
         safetyCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(GREEN));
-        add(control, safetyCheck, 12);
+        safetyCheck.setMinHeight(dp(40));
+        safetyCheck.setMinimumHeight(dp(40));
+        add(control, safetyCheck, 4);
 
-        Button start = button("▶ Démarrer le nettoyage", true);
-        start.setEnabled(!sendingCommand);
-        add(control, start, 11);
-        start.setOnClickListener(v -> requestHomeCommand(1020, "Démarrer le nettoyage"));
+        LinearLayout first = new LinearLayout(this);
+        first.setOrientation(LinearLayout.HORIZONTAL);
+        Button start = compactCommand("▶ Démarrer", true, 1020, "Démarrer le nettoyage");
+        Button pause = compactCommand("Ⅱ Pause", false, 1060, "Mettre en pause");
+        addCommandPair(first, start, pause);
+        add(control, first, 5);
 
-        LinearLayout pair = new LinearLayout(this);
-        pair.setOrientation(LinearLayout.HORIZONTAL);
-        Button pause = button("Ⅱ Pause", false);
-        Button resume = button("▶ Reprendre", false);
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(58), 1f);
-        half.rightMargin = dp(5);
-        pair.addView(pause, half);
-        LinearLayout.LayoutParams otherHalf = new LinearLayout.LayoutParams(0, dp(58), 1f);
-        otherHalf.leftMargin = dp(5);
-        pair.addView(resume, otherHalf);
-        pause.setEnabled(!sendingCommand);
-        resume.setEnabled(!sendingCommand);
-        pause.setOnClickListener(v -> requestHomeCommand(1060, "Mettre en pause"));
-        resume.setOnClickListener(v -> requestHomeCommand(1070, "Reprendre le nettoyage"));
-        add(control, pair, 7);
+        LinearLayout second = new LinearLayout(this);
+        second.setOrientation(LinearLayout.HORIZONTAL);
+        Button resume = compactCommand("▶ Reprendre", false, 1070, "Reprendre le nettoyage");
+        Button dock = compactCommand("⌂ Retour base", false, 1050, "Retour à la base");
+        addCommandPair(second, resume, dock);
+        add(control, second, 6);
 
-        Button dock = button("⌂ Retour à la base", false);
-        dock.setEnabled(!sendingCommand);
-        add(control, dock, 9);
-        dock.setOnClickListener(v -> requestHomeCommand(1050, "Retour à la base"));
-
-        Button advanced = button("Diagnostics et réglages avancés", false);
-        add(control, advanced, 13);
-        advanced.setOnClickListener(v -> openExistingControls());
-        add(contents, control, 12);
-
+        add(control, text("Lecture récente et confirmation requises.", 11, SUBTLE, false), 7);
+        add(contents, control, 10);
         showDraftCards(KoomaDraftStore.FAVORITES);
+    }
+
+    private Button compactCommand(String caption, boolean primary, int code, String action) {
+        Button b = button(caption, primary);
+        b.setTextSize(13);
+        b.setMinimumHeight(dp(48));
+        b.setMinHeight(dp(48));
+        b.setPadding(dp(5), 0, dp(5), 0);
+        b.setEnabled(!sendingCommand);
+        b.setOnClickListener(v -> requestHomeCommand(code, action));
+        return b;
+    }
+
+    private void addCommandPair(LinearLayout row, Button left, Button right) {
+        LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(50), 1f);
+        a.rightMargin = dp(4);
+        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(0, dp(50), 1f);
+        b.leftMargin = dp(4);
+        row.addView(left, a);
+        row.addView(right, b);
     }
 
     private boolean freshRobotState() {
@@ -556,13 +557,7 @@ public final class KoomaHomeActivity extends Activity {
         open.setOnClickListener(v -> openExistingMap());
         add(contents, mapCard, 18);
         showDraftCards(KoomaDraftStore.ZONES);
-        LinearLayout diag = card();
-        add(diag, text("Diagnostic du LiDAR", 17, INK, true), 0);
-        add(diag, text("Écoute en lecture seule de 15 ou 45 secondes. Les vraies cartes et les murs du robot ne sont pas encore validés.", 13, SUBTLE, false), 8);
-        Button btn = button("Accéder au diagnostic avancé", false);
-        add(diag, btn, 12);
-        btn.setOnClickListener(v -> openExistingControls());
-        add(contents, diag, 13);
+        add(contents, text("L'écoute LiDAR reste disponible dans l'explorateur. Les diagnostics avancés sont dans Réglages.", 12, SUBTLE, false), 12);
     }
 
     private void showPlanning() {
@@ -608,11 +603,11 @@ public final class KoomaHomeActivity extends Activity {
         LinearLayout card = card();
         add(card, text("Historique de nettoyage", 18, INK, true), 0);
         add(card, text("Aucune synchronisation automatique des anciens nettoyages n'est encore disponible. Nous ne présentons donc pas de fausses durées, cartes ou consommations.", 13, SUBTLE, false), 9);
-        Button open = button("Ouvrir les observations et diagnostics", true);
+        Button open = button("Aller aux réglages avancés", false);
         add(card, open, 16);
-        open.setOnClickListener(v -> openExistingControls());
+        open.setOnClickListener(v -> selectTab(4));
         add(contents, card, 18);
-        add(contents, text("Les diagnostics existants restent accessibles depuis l'écran technique.", 12, SUBTLE, false), 14);
+        add(contents, text("Les observations techniques restent accessibles dans Réglages → Fonctions avancées.", 12, SUBTLE, false), 14);
     }
 
     private void showSettings() {
@@ -622,10 +617,26 @@ public final class KoomaHomeActivity extends Activity {
         add(c, text("KOOMA-I fonctionne en local, sans compte cloud. Le robot doit être accessible sur son réseau Wi-Fi pour les lectures et les commandes.", 13, SUBTLE, false), 9);
         add(contents, c, 16);
 
+        LinearLayout connection = card();
+        add(connection, text("Connexion et actualisation", 18, INK, true), 0);
+        android.widget.Switch live = new android.widget.Switch(this);
+        live.setText("Actualisation automatique (env. 15 s)");
+        live.setTextColor(INK);
+        live.setChecked(automaticStatus);
+        live.setOnCheckedChangeListener((v, enabled) -> {
+            automaticStatus = enabled;
+            getSharedPreferences("kooma_live_status", MODE_PRIVATE).edit()
+                .putBoolean("enabled", enabled).apply();
+            scheduleAutoRead(1000);
+        });
+        add(connection, live, 12);
+        add(connection, text("Lecture seule, sur l'écran Robot et le réseau Wi-Fi compatible. Nouvelle tentative espacée en cas d'échec.", 12, SUBTLE, false), 8);
+        add(contents, connection, 13);
+
         LinearLayout advanced = card();
-        add(advanced, text("Centre technique", 18, INK, true), 0);
+        add(advanced, text("Fonctions avancées", 18, INK, true), 0);
         add(advanced, text("Connexion, télécommande, sécurité, diagnostics LiDAR, historique des états et réglages expérimentaux.", 13, SUBTLE, false), 9);
-        Button open = button("Ouvrir le mode avancé", true);
+        Button open = button("Ouvrir le centre technique", true);
         add(advanced, open, 14);
         open.setOnClickListener(v -> openExistingControls());
         add(contents, advanced, 13);
