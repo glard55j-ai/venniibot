@@ -1,5 +1,6 @@
 package com.veniilocal;
 
+import android.net.Network;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -31,12 +32,13 @@ public final class VeniiClient {
     }
 
     /** Credentials exist in-memory only; no logs, on-disk storage or UI exposure. */
-    private static Discovery discover() throws Exception {
+    private static Discovery discover(Network network) throws Exception {
         InetAddress target = InetAddress.getByName(HOST);
         DatagramSocket udp;
         try { udp = new DatagramSocket(PORT); }
         catch (IOException busy) { udp = new DatagramSocket(); }
         try {
+            if (network != null) network.bindSocket(udp);
             udp.setSoTimeout(500);
             for (String probe : DISCOVERY) {
                 byte[] data = probe.getBytes(StandardCharsets.UTF_8);
@@ -45,6 +47,7 @@ public final class VeniiClient {
             byte[] buff = new byte[4096];
             long until = System.nanoTime() + 8_000_000_000L;
             while (System.nanoTime() < until) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Découverte interrompue");
                 DatagramPacket rx = new DatagramPacket(buff, buff.length);
                 try { udp.receive(rx); }
                 catch (SocketTimeoutException timeout) { continue; }
@@ -108,8 +111,12 @@ public final class VeniiClient {
     private static Session openSession() throws Exception { return openSession(null); }
 
     private static Session openSession(LidarReport report) throws Exception {
-        Discovery discovery = discover();
-        Socket socket = new Socket();
+        return openSession(null, report);
+    }
+
+    private static Session openSession(Network network, LidarReport report) throws Exception {
+        Discovery discovery = discover(network);
+        Socket socket = network == null ? new Socket() : network.getSocketFactory().createSocket();
         try {
             socket.connect(new InetSocketAddress(HOST, PORT), 5000);
             JSONObject authMessage = new JSONObject();
@@ -318,8 +325,11 @@ public final class VeniiClient {
         }
     }
 
-    public static Status readStatus() throws Exception {
-        try (Session session = openSession()) {
+    public static Status readStatus() throws Exception { return readStatus(null); }
+
+    /** Network-scoped sockets avoid changing the entire Android process route. */
+    public static Status readStatus(Network network) throws Exception {
+        try (Session session = openSession(network, null)) {
             return new Status(requestStatus(session));
         }
     }
