@@ -183,7 +183,7 @@ public final class VeniiClient {
         private final java.util.TreeMap<Integer, String> kinds = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, String> payloads = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, Integer> payloadRanks = new java.util.TreeMap<>();
-        private int mapEntityMessages, binaryMapMessages;
+        private int mapEntityMessages, validMapMessages, binaryMapMessages, lastBinarySize;
         private int frames, items, omitted;
         private String end = "En cours";
         private static boolean candidate(int id) {
@@ -236,9 +236,20 @@ public final class VeniiClient {
                 int rank = 0;
                 if (id == 1219) {
                     try {
-                        if (MapDocumentParser.find(raw) != null) {
+                        JSONObject map = MapDocumentParser.find(raw);
+                        if (map != null) {
                             mapEntityMessages++;
                             rank = 2;
+                            try {
+                                double w = map.optDouble("width", -1), h = map.optDouble("height", -1);
+                                if (!Double.isFinite(w) || !Double.isFinite(h) ||
+                                    w < 1 || h < 1 || w != Math.rint(w) || h != Math.rint(h) ||
+                                    w * h > 4 * 1024 * 1024)
+                                    throw new IllegalArgumentException("Dimensions invalides");
+                                MapGridDecoder.decodeBase64Lz4(map.getString("map"), (int)w, (int)h);
+                                validMapMessages++;
+                                rank = 3;
+                            } catch (Exception incompatible) { /* structure only; never replace a valid grid */ }
                         }
                     } catch (Exception malformed) { /* incomplete or incompatible JSON */ }
                 } else if (id == 1220) {
@@ -247,6 +258,7 @@ public final class VeniiClient {
                         byte[] decoded = android.util.Base64.decode(raw.trim(), android.util.Base64.DEFAULT);
                         if (decoded.length > 0) {
                             binaryMapMessages++;
+                            lastBinarySize = decoded.length;
                             rank = 1;
                         }
                     } catch (IllegalArgumentException malformed) { /* not Base64 */ }
@@ -290,9 +302,12 @@ public final class VeniiClient {
             b.append("1600/1707 ne prouvent pas qu'une carte soit disponible.\n");
             b.append("Formats identifiés dans l'APK Venii 1.2.9 :\n");
             b.append("1219 : ").append(mapEntityMessages)
-                .append(" objet(s) avec largeur, hauteur et champ map ; décodage à vérifier.\n");
+                .append(" objet(s) avec largeur, hauteur et champ map ; ")
+                .append(validMapMessages).append(" grille(s) Base64/LZ4 effectivement décodable(s).\n");
             b.append("1220 : ").append(binaryMapMessages)
-                .append(" contenu(s) Base64 décodable(s) en octets ; format binaire de carte non validé.\n");
+                .append(" contenu(s) Base64 décodable(s) en octets ; dernier bloc : ")
+                .append(lastBinarySize).append(" octets. Format interne non identifié.\n");
+            b.append("Dans Venii 1.2.9, le callback 1220 de l'écran de nettoyage ne rend pas de carte ; priorité au 1219.\n");
             b.append("Ces codes sont traités en réception par Venii ; aucune requête de carte inconnue n'est envoyée.\n");
             b.append("Autres codes : ");
             for (Map.Entry<Integer,Integer> entry : counts.entrySet())
