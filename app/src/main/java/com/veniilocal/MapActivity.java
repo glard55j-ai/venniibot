@@ -53,6 +53,13 @@ public final class MapActivity extends Activity {
     private TextView importResult, heading, metadata, statistics, modeLabel, cellLabel, zonesLabel, selectedZoneLabel;
     private LinearLayout zoneChoices;
     private int selectedZoneIndex = -1;
+    private String gridIdentity;
+    private java.util.List<MapZones.Zone> drawnZones = new java.util.ArrayList<>();
+    private int selectedDrawn = -1, firstX = -1, firstY = -1;
+    private boolean drawingZone;
+    private Button drawZoneButton, deleteDrawnButton;
+    private TextView drawnZoneStatus;
+    private LinearLayout drawnZoneList;
     private Button importTxtButton, importMapButton;
     private Button captureShortButton, captureLongButton, copySummaryButton;
     private TextView captureStatus, trackingStatus;
@@ -176,6 +183,22 @@ public final class MapActivity extends Activity {
         exportBtn.setOnClickListener(v -> confirmExportPng());
         setToolsEnabled(false);
 
+        add(mapCard, label("Pièces et zones manuelles", 17, TEXT, true), 14);
+        add(mapCard, label("Rectangles sur la grille chargée, sans reconnaissance automatique ni commande au robot.", 12, MUTED, false), 5);
+        drawnZoneStatus = label("Charge une grille pour définir des zones.", 13, TEXT, false);
+        add(mapCard, drawnZoneStatus, 6);
+        drawZoneButton = button(mapCard, "Définir une zone");
+        drawZoneButton.setOnClickListener(v -> toggleZoneDrawing());
+        deleteDrawnButton = button(mapCard, "Supprimer la zone sélectionnée");
+        deleteDrawnButton.setOnClickListener(v -> deleteDrawnZone());
+        drawnZoneList = new LinearLayout(this);
+        drawnZoneList.setOrientation(LinearLayout.VERTICAL);
+        add(mapCard, drawnZoneList, 6);
+        refreshDrawnZones();
+        // Put the grid before lengthy technical reports.
+        root.removeView(mapCard);
+        root.addView(mapCard, 2);
+
         LinearLayout savedPanel = panel(root, 15);
         add(savedPanel, label("Ma carte sauvegardée", 18, TEXT, true), 0);
         add(savedPanel, label("Un emplacement privé sur ce téléphone. Une grille sauvegardée n'est jamais présentée comme une carte en direct. Les données ne sont pas synchronisées.", 12, MUTED, false), 6);
@@ -203,7 +226,7 @@ public final class MapActivity extends Activity {
         reset.setOnClickListener(v -> clearPreview());
 
         LinearLayout zoneCard = panel(root, 15);
-        add(zoneCard, label("Zones de nettoyage", 18, TEXT, true), 0);
+        add(zoneCard, label("Étiquettes de zones (anciens brouillons)", 18, TEXT, true), 0);
         add(zoneCard, label("Les étiquettes sont des brouillons. Elles ne sont liées à aucune position ou région réelle.", 12, MUTED, false), 6);
         zonesLabel = label("Chargement des brouillons de zones…", 13, TEXT, false);
         add(zoneCard, zonesLabel, 10);
@@ -220,7 +243,7 @@ public final class MapActivity extends Activity {
             startActivity(intent);
             finish();
         });
-        add(zoneCard, label("La sélection d'une zone sur la véritable carte sera activée uniquement après validation des coordonnées.", 12, WARNING, false), 7);
+        add(zoneCard, label("Les rectangles manuels sont distincts de ces anciens brouillons. Le nettoyage par zone reste indisponible.", 12, WARNING, false), 7);
         refreshZones();
 
         LinearLayout reportCard = panel(root, 15);
@@ -343,6 +366,7 @@ public final class MapActivity extends Activity {
         if (importMapButton != null) importMapButton.setEnabled(idle);
         if (importTxtButton != null) importTxtButton.setEnabled(idle);
         refreshSnapshotButtons();
+        refreshDrawnZones();
         if (copySummaryButton != null) {
             boolean available = !capturing && safeCaptureSummary != null;
             copySummaryButton.setEnabled(available);
@@ -402,6 +426,124 @@ public final class MapActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         add(root, row, 7);
         return row;
+    }
+
+    private android.content.SharedPreferences zonePrefs() {
+        return getSharedPreferences("kooma_grid_zones_v1", MODE_PRIVATE);
+    }
+
+    private boolean zoneIdle() {
+        return activeCells != null && gridIdentity != null && !capturing && !analyzing && !snapshotBusy;
+    }
+
+    private void bindDrawnZones() {
+        gridIdentity = MapZones.fingerprint(activeCells, activeWidth, activeHeight,
+            activeResolution, activeXMin, activeYMin);
+        if (gridIdentity.equals(zonePrefs().getString("grid", "")))
+            drawnZones = MapZones.decode(zonePrefs().getString("zones", ""), activeWidth, activeHeight);
+        else drawnZones = new java.util.ArrayList<>();
+        selectedDrawn = firstX = firstY = -1;
+        drawingZone = false;
+        refreshDrawnZones();
+    }
+
+    private void refreshDrawnZones() {
+        if (drawnZoneList == null) return;
+        boolean idle = zoneIdle();
+        drawZoneButton.setEnabled(idle && (drawingZone || drawnZones.size() < MapZones.LIMIT));
+        drawZoneButton.setText(drawingZone ? "Annuler le tracé" : "Définir une zone");
+        deleteDrawnButton.setEnabled(idle && !drawingZone && selectedDrawn >= 0 && selectedDrawn < drawnZones.size());
+        if (gridIdentity == null)
+            drawnZoneStatus.setText("Charge une grille décodée pour définir des zones.");
+        else if (drawingZone)
+            drawnZoneStatus.setText(firstX < 0 ? "Touche un premier coin du rectangle sur la grille."
+                : "Touche le coin opposé sur la grille.");
+        else
+            drawnZoneStatus.setText(drawnZones.size() + "/" + MapZones.LIMIT + " zone(s) manuelle(s) • coordonnées de cellules uniquement. Pas de nettoyage par zone.");
+        drawnZoneList.removeAllViews();
+        for (int i = 0; i < drawnZones.size(); i++) {
+            final int index = i;
+            MapZones.Zone z = drawnZones.get(i);
+            Button b = button(drawnZoneList, (i == selectedDrawn ? "✓ " : "") + z.name
+                + " • " + (z.right-z.left) + " × " + (z.bottom-z.top) + " cellules");
+            b.setEnabled(idle && !drawingZone);
+            b.setOnClickListener(v -> {
+                if (!zoneIdle() || drawingZone) return;
+                selectedDrawn = index;
+                refreshDrawnZones();
+            });
+        }
+        mapView.invalidate();
+    }
+
+    private void toggleZoneDrawing() {
+        if (!zoneIdle()) return;
+        drawingZone = !drawingZone;
+        firstX = firstY = -1;
+        refreshDrawnZones();
+    }
+
+    private void zoneTap(MapGridRasterizer.Sample sample) {
+        if (!drawingZone || !zoneIdle() || sample == null) return;
+        if (firstX < 0) {
+            firstX = sample.x;
+            firstY = sample.y;
+            refreshDrawnZones();
+            return;
+        }
+        final int x1 = firstX, y1 = firstY, x2 = sample.x, y2 = sample.y;
+        final String identity = gridIdentity;
+        drawingZone = false;
+        firstX = firstY = -1;
+        refreshDrawnZones();
+        android.widget.EditText name = new android.widget.EditText(this);
+        name.setSingleLine(true);
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+        name.setHint("Ex. Salon");
+        new android.app.AlertDialog.Builder(this).setTitle("Nom de la zone manuelle")
+            .setView(name).setNegativeButton("Annuler", null)
+            .setPositiveButton("Enregistrer", (dialog, which) -> {
+                if (!zoneIdle() || !identity.equals(gridIdentity) || drawnZones.size() >= MapZones.LIMIT) return;
+                try {
+                    MapZones.Zone z = new MapZones.Zone(name.getText().toString(), x1,y1,x2,y2,activeWidth,activeHeight);
+                    String previous = zonePrefs().getString("grid", "");
+                    if (!previous.isEmpty() && !previous.equals(identity) && !zonePrefs().getString("zones", "").isEmpty()) {
+                        new android.app.AlertDialog.Builder(this).setTitle("Remplacer les zones de l'autre grille ?")
+                            .setMessage("Un seul ensemble de zones est conservé. Les zones précédentes ne seront jamais transférées vers cette grille.")
+                            .setNegativeButton("Annuler", null)
+                            .setPositiveButton("Remplacer", (d,w) -> addDrawnZone(identity,z)).show();
+                    } else addDrawnZone(identity,z);
+                } catch (IllegalArgumentException invalid) {
+                    android.widget.Toast.makeText(this, "Nom ou zone invalide", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }).show();
+    }
+
+    private void addDrawnZone(String identity, MapZones.Zone zone) {
+        if (!zoneIdle() || !identity.equals(gridIdentity) || drawnZones.size() >= MapZones.LIMIT) return;
+        drawnZones.add(zone);
+        selectedDrawn = drawnZones.size()-1;
+        persistDrawnZones();
+    }
+
+    private void persistDrawnZones() {
+        zonePrefs().edit().putString("grid",gridIdentity).putString("zones",MapZones.encode(drawnZones)).apply();
+        refreshDrawnZones();
+    }
+
+    private void deleteDrawnZone() {
+        if (!zoneIdle() || drawingZone || selectedDrawn < 0 || selectedDrawn >= drawnZones.size()) return;
+        final String identity = gridIdentity;
+        final MapZones.Zone zone = drawnZones.get(selectedDrawn);
+        new android.app.AlertDialog.Builder(this).setTitle("Supprimer " + zone.name + " ?")
+            .setMessage("Seul le rectangle local sera supprimé.")
+            .setNegativeButton("Annuler",null)
+            .setPositiveButton("Supprimer",(d,w) -> {
+                if (!zoneIdle() || !identity.equals(gridIdentity)) return;
+                drawnZones.remove(zone);
+                selectedDrawn = -1;
+                persistDrawnZones();
+            }).show();
     }
 
     private void refreshZones() {
@@ -482,6 +624,10 @@ public final class MapActivity extends Activity {
 
     private void setActiveGrid(byte[] cells, int width, int height) {
         activeCells = cells;
+        gridIdentity = null;
+        drawnZones = new java.util.ArrayList<>();
+        selectedDrawn = firstX = firstY = -1;
+        drawingZone = false;
         activeResolution = activeXMin = activeYMin = Double.NaN;
         mapView.setZoom(1f);
         activeWidth = width;
@@ -496,6 +642,7 @@ public final class MapActivity extends Activity {
         else renderActiveGrid();
         updateModeLabel();
         refreshSnapshotButtons();
+        refreshDrawnZones();
     }
 
     private void renderActiveGrid() {
@@ -661,6 +808,7 @@ public final class MapActivity extends Activity {
                 activeResolution = finalDecoded.resolution;
                 activeXMin = finalDecoded.xMin;
                 activeYMin = finalDecoded.yMin;
+                bindDrawnZones();
                 statistics.setText(finalDecoded.analysis);
                 heading.setText("GRILLE DÉCODÉE — sens des octets inconnu");
                 metadata.setText(finalDecoded.info);
@@ -861,6 +1009,7 @@ public final class MapActivity extends Activity {
                     activeResolution = loaded.resolution;
                     activeXMin = loaded.xMin;
                     activeYMin = loaded.yMin;
+                    bindDrawnZones();
                     heading.setText("GRILLE SAUVEGARDÉE — PAS EN DIRECT");
                     String date = java.text.DateFormat.getDateTimeInstance().format(
                         new java.util.Date(loaded.savedAt));
@@ -981,7 +1130,8 @@ public final class MapActivity extends Activity {
                         int pixelY = Math.min(preview.height - 1,
                             (int)((y - destination.top) * preview.height / destination.height()));
                         MapGridRasterizer.Sample sample = preview.sample(activeCells, pixelX, pixelY);
-                        if (sample != null && cellLabel != null)
+                        if (drawingZone) zoneTap(sample);
+                        else if (sample != null && cellLabel != null)
                             cellLabel.setText("Cellule brute x=" + sample.x + ", y=" + sample.y
                                 + " (origine 0) • valeur = " + sample.value
                                 + ". Aucune interprétation mur/sol.");
@@ -1012,7 +1162,21 @@ public final class MapActivity extends Activity {
                 c.save();
                 c.clipRect(0, 0, getWidth(), getHeight());
                 paint.setFilterBitmap(false);
+                paint.setStyle(Paint.Style.FILL);
                 c.drawBitmap(previewBitmap, null, destination, paint);
+                for (int i = 0; i < drawnZones.size(); i++) {
+                    MapZones.Zone zone = drawnZones.get(i);
+                    float[] a = zone.display(activeWidth, activeHeight, turns);
+                    RectF rect = new RectF(destination.left+a[0]*destination.width(), destination.top+a[1]*destination.height(),
+                        destination.left+a[2]*destination.width(), destination.top+a[3]*destination.height());
+                    paint.setColor(i == selectedDrawn ? 0x7008BF96 : 0x4808BF96);
+                    c.drawRect(rect,paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(i == selectedDrawn ? 3 : 2));
+                    paint.setColor(i == selectedDrawn ? 0xFFFFB340 : DARK_GREEN);
+                    c.drawRect(rect,paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
                 c.restore();
                 return;
             }
