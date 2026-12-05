@@ -533,7 +533,17 @@ public final class KoomaHomeActivity extends Activity {
         open.setOnClickListener(v -> openExistingControls());
         add(contents, advanced, 13);
 
-        add(contents, text("KOOMA-I 4.8 · Interface expérimentale\nFavoris et zones = brouillons locaux non transmis au robot.", 12, SUBTLE, false), 20);
+        add(contents, text("KOOMA-I " + installedVersion() + " · Interface expérimentale\nFavoris et zones = brouillons locaux non transmis au robot.", 12, SUBTLE, false), 20);
+    }
+
+    /** Always display the installed package metadata rather than a stale UI constant. */
+    private String installedVersion() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName != null ? info.versionName : "version inconnue";
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            return "version inconnue";
+        }
     }
 
     private static final int[] DRAFT_COLORS = {
