@@ -8,8 +8,8 @@ android {
         applicationId 'com.veniilocal.app'
         minSdk 26
         targetSdk 36
-        versionCode 36
-        versionName '5.8-observed-history'
+        versionCode 37
+        versionName '5.9-manual-zones'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
