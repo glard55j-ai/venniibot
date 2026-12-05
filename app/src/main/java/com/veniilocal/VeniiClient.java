@@ -341,10 +341,18 @@ public final class VeniiClient {
 
     /** Send exactly one movement command after a status check; no auto-retries. */
     public static StartResult commandOnce(int code) throws Exception {
+        return commandOnce(null, code);
+    }
+
+    public static StartResult commandOnce(Network network, int code) throws Exception {
         if (code != START && code != PAUSE && code != RESUME && code != DOCK)
             throw new IllegalArgumentException("Commande non autorisée.");
-        try (Session session = openSession()) {
+        try (Session session = openSession(network, null)) {
             Status before = new Status(requestStatus(session));
+            if (before.generalState == null || !before.generalState.matches("[0-9]{1,4}"))
+                throw new IOException("État 888 non interprétable avant commande.");
+            if (Thread.currentThread().isInterrupted())
+                throw new InterruptedException("Commande interrompue avant envoi.");
             send(session.socket, envelope(code, session.mac));
             // The device may act without a separate ACK. Never claim physical success from send alone.
             Status after = null;
