@@ -55,7 +55,7 @@ public final class MapActivity extends Activity {
     private int selectedZoneIndex = -1;
     private Button importTxtButton, importMapButton;
     private Button captureShortButton, captureLongButton, copySummaryButton;
-    private TextView captureStatus;
+    private TextView captureStatus, trackingStatus;
     private volatile boolean capturing;
     private boolean analyzing, snapshotBusy;
     private Button saveSnapshotButton, loadSnapshotButton, deleteSnapshotButton;
@@ -122,7 +122,13 @@ public final class MapActivity extends Activity {
         copySummaryButton.setEnabled(false);
         copySummaryButton.setAlpha(0.5f);
         copySummaryButton.setOnClickListener(v -> copySafeCaptureSummary());
-        add(capturePanel, label("Seuls les codes, comptes, types et tailles sont copiés. Les données cartographiques brutes restent en mémoire temporaire.", 12, MUTED, false), 7);
+        add(capturePanel, label("Le rapport copié contient uniquement des codes et statistiques, sans valeurs de coordonnées ni carte brute.", 12, MUTED, false), 7);
+
+        LinearLayout trackingPanel = panel(root, 15);
+        add(trackingPanel, label("Position et trajectoire", 18, TEXT, true), 0);
+        add(trackingPanel, label("Suivi des signaux reçus pendant une écoute. Aucun parcours artificiel.", 12, MUTED, false), 6);
+        trackingStatus = label("Aucune observation disponible. Lance une écoute LiDAR pour rechercher les rapports 1600 et 1599.", 13, TEXT, false);
+        add(trackingPanel, trackingStatus, 8);
 
         LinearLayout mapCard = panel(root, 15);
         add(mapCard, label("Aperçu de la grille", 18, TEXT, true), 0);
@@ -260,38 +266,44 @@ public final class MapActivity extends Activity {
         statistics.setText("Statistiques : en attente de données LiDAR.");
         captureStatus.setText("Écoute pendant " + seconds + " s… Le nettoyage, s'il est en cours, continue indépendamment.");
         importResult.setText("Analyse en attente de données du robot.");
+        trackingStatus.setText("Écoute en cours • en attente des premiers messages du robot.");
 
         io.execute(() -> {
             VeniiClient.LidarReport report = null;
             String errorMessage = null;
-            ConnectivityManager cm = null;
-            Network original = null;
-            boolean changedBinding = false;
             try {
-                cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+                ConnectivityManager cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm == null) throw new IllegalStateException("Gestionnaire Wi-Fi indisponible");
-                original = cm.getBoundNetworkForProcess();
                 Network robotNetwork = null;
                 for (Network network : cm.getAllNetworks()) {
                     NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                    if (robotNetwork == null) robotNetwork = network;
+                    android.net.LinkProperties properties = cm.getLinkProperties(network);
+                    if (properties == null) continue;
+                    boolean matched = false;
+                    for (android.net.LinkAddress address : properties.getLinkAddresses()) {
+                        byte[] bytes = address.getAddress().getAddress();
+                        if (bytes.length == 4 && (bytes[0] & 255) == 192 &&
+                                (bytes[1] & 255) == 168 && (bytes[2] & 255) == 78) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (matched) {
                         robotNetwork = network;
                         break;
                     }
                 }
                 if (robotNetwork == null)
                     throw new IllegalStateException("Aucun réseau Wi-Fi détecté. Connecte le téléphone au Wi-Fi VENII.");
-                if (!robotNetwork.equals(original)) {
-                    if (!cm.bindProcessToNetwork(robotNetwork))
-                        throw new IllegalStateException("Impossible de sélectionner le réseau Wi-Fi du téléphone.");
-                    changedBinding = true;
-                }
-                report = VeniiClient.listenForLidar(seconds);
+                report = VeniiClient.listenForLidar(robotNetwork, seconds, observation ->
+                    runOnUiThread(() -> {
+                        if (!destroyed && capturing) trackingStatus.setText("OBSERVATION EN COURS\n" + observation);
+                    }));
             } catch (Exception failure) {
                 errorMessage = "Écoute impossible : " + failure.getClass().getSimpleName()
                     + ". Vérifie le Wi-Fi VENII et réessaie depuis la page Cartographie.";
-            } finally {
-                if (changedBinding && cm != null) cm.bindProcessToNetwork(original);
             }
             final VeniiClient.LidarReport result = report;
             final String failed = errorMessage;
@@ -300,11 +312,13 @@ public final class MapActivity extends Activity {
                 capturing = false;
                 if (failed != null) {
                     captureStatus.setText(failed);
+                    trackingStatus.setText("Aucune observation : connexion impossible.");
                     heading.setText("AUCUNE CARTE REÇUE");
                     metadata.setText("Impossible d'observer le robot pendant cette tentative.");
                     importResult.setText("Aucun fichier ni carte reçu lors de cette tentative.");
                 } else if (result != null) {
                     safeCaptureSummary = result.summary();
+                    trackingStatus.setText("RÉSULTAT DE LA DERNIÈRE ÉCOUTE\n" + result.trackingSummary());
                     captureStatus.setText("Rapport d'écoute (données privées masquées) :\n"
                         + safeCaptureSummary);
                     if (result.hasPayload()) {
