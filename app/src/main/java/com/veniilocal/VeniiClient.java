@@ -150,10 +150,18 @@ public final class VeniiClient {
     public static LidarReport listenForLidar() { return listenForLidar(15); }
 
     public static LidarReport listenForLidar(int seconds) {
+        return listenForLidar(null, seconds, null);
+    }
+
+    public interface LidarProgress {
+        void update(String observation);
+    }
+
+    public static LidarReport listenForLidar(Network network, int seconds, LidarProgress progress) {
         if (seconds != 15 && seconds != 45)
             throw new IllegalArgumentException("Durée de diagnostic invalide");
         LidarReport report = new LidarReport();
-        try (Session session = openSession(report)) {
+        try (Session session = openSession(network, report)) {
             send(session.socket, envelope(STATUS, session.mac));
             long deadline = System.nanoTime() + seconds * 1_000_000_000L;
             java.io.InputStream input = new java.io.FilterInputStream(session.socket.getInputStream()) {
@@ -164,11 +172,17 @@ public final class VeniiClient {
                     return super.read(b, off, len);
                 }
             };
+            long nextUpdate = 0L;
             for (int i = 0; i < 120; i++) {
                 if (Thread.currentThread().isInterrupted()) { report.end = "Interrompu"; return report; }
                 try {
                     Object reply = new JSONTokener(VeniiFrameCodec.decodeFrame(input, 1048576)).nextValue();
                     report.observe(reply);
+                    long now = System.nanoTime();
+                    if (progress != null && now >= nextUpdate) {
+                        progress.update(report.trackingSummary());
+                        nextUpdate = now + 1_000_000_000L;
+                    }
                 } catch (SocketTimeoutException timeout) {
                     report.end = "Fenêtre d’écoute de " + seconds + " s terminée (trame partielle éventuelle non comptée).";
                     return report;
@@ -180,6 +194,9 @@ public final class VeniiClient {
             report.end = "Limite de 120 trames atteinte.";
         } catch (Exception failure) {
             report.end = "Écoute interrompue : " + failure.getClass().getSimpleName() + " (connexion, format ou limite de taille).";
+        } finally {
+            report.position.discardRaw();
+            report.trajectory.discardRaw();
         }
         return report;
     }
@@ -192,6 +209,59 @@ public final class VeniiClient {
         private final java.util.TreeMap<Integer, Integer> payloadRanks = new java.util.TreeMap<>();
         private int mapEntityMessages, validMapMessages, binaryMapMessages, lastBinarySize;
         private int frames, items, omitted;
+        // Only bounded temporary samples; no coordinates, raw values or hashes are exported.
+        private final TrackingSignal position = new TrackingSignal();
+        private final TrackingSignal trajectory = new TrackingSignal();
+
+        private static final class TrackingSignal {
+            private String previous;
+            private int samples, changed, comparable, xyObjects;
+            private long firstNs, lastNs;
+
+            void observe(Object content, String raw) {
+                long now = System.nanoTime();
+                if (samples++ == 0) firstNs = now;
+                lastNs = now;
+                if (raw.length() <= 65536 && !raw.isEmpty()) {
+                    if (previous != null) {
+                        comparable++;
+                        if (!previous.equals(raw)) changed++;
+                    }
+                    previous = raw;
+                } else {
+                    // Do not count changes across unavailable or oversized samples.
+                    previous = null;
+                }
+                Object object = content;
+                if (object instanceof String && raw.length() <= 65536) {
+                    try { object = new JSONTokener(raw).nextValue(); }
+                    catch (Exception malformed) { return; }
+                }
+                if (object instanceof JSONObject) {
+                    JSONObject obj = (JSONObject)object;
+                    Object x = obj.opt("x"), y = obj.opt("y");
+                    if (x instanceof Number && y instanceof Number &&
+                        Double.isFinite(((Number)x).doubleValue()) &&
+                        Double.isFinite(((Number)y).doubleValue())) xyObjects++;
+                }
+            }
+
+            String description() {
+                long span = samples > 1 ? (lastNs - firstNs) / 1_000_000L : 0L;
+                return samples + " message(s) • " + changed + "/" + comparable
+                    + " contenus différents entre échantillons comparables • "
+                    + xyObjects + " objet(s) avec x/y numériques • intervalle observé : " + span + " ms";
+            }
+
+            void discardRaw() { previous = null; }
+        }
+
+        public String trackingSummary() {
+            return "Position candidate (1600) : " + position.description()
+                + "\nTrajectoire candidate (1599) : " + trajectory.description()
+                + "\nGrilles 1219 décodables : " + validMapMessages
+                + "\nCes signaux ne prouvent ni déplacement ni coordonnées physiques validées.";
+        }
         private String end = "En cours";
         private static boolean candidate(int id) {
             return id == 1219 || id == 1220 || id == 800062 || id == 800063 || id == 800064 || id == 800065;
@@ -202,7 +272,7 @@ public final class VeniiClient {
             return candidate(id) || id == 1599 || id == 1600 || id == 1707;
         }
 
-        /** No content values, coordinates, SSIDs, authentication data or JSON keys are recorded. */
+        /** Safe shape output: no content values, coordinates, SSIDs, auth data or arbitrary keys. */
         private static String safeShape(Object data) {
             if (data == null || data == JSONObject.NULL) return "absent";
             if (data instanceof JSONObject)
@@ -237,6 +307,8 @@ public final class VeniiClient {
             String raw = content == null || content == JSONObject.NULL ? "" : String.valueOf(content);
             kinds.put(id, safeShape(content));
             sizes.put(id, raw.getBytes(StandardCharsets.UTF_8).length);
+            if (id == 1600) position.observe(content, raw);
+            else if (id == 1599) trajectory.observe(content, raw);
             // Venii 1.2.9 receives 1219 as MapEntity JSON and 1220 as Base64 binary
             // on both TCP and MQTT. These are incoming reports, NOT known query commands.
             if (mapPayload(id) && !raw.isEmpty() && raw.length() <= 500000) {
@@ -307,6 +379,7 @@ public final class VeniiClient {
                 b.append("\n");
             }
             b.append("1600/1707 ne prouvent pas qu'une carte soit disponible.\n");
+            b.append(trackingSummary()).append("\n");
             b.append("Formats identifiés dans l'APK Venii 1.2.9 :\n");
             b.append("1219 : ").append(mapEntityMessages)
                 .append(" objet(s) avec largeur, hauteur et champ map ; ")
