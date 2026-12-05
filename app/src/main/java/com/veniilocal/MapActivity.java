@@ -308,6 +308,8 @@ public final class MapActivity extends Activity {
     private void updateCaptureButtons() {
         if (captureShortButton != null) captureShortButton.setEnabled(!capturing);
         if (captureLongButton != null) captureLongButton.setEnabled(!capturing);
+        if (importMapButton != null) importMapButton.setEnabled(!capturing);
+        if (importTxtButton != null) importTxtButton.setEnabled(!capturing);
         if (copySummaryButton != null) {
             boolean available = !capturing && safeCaptureSummary != null;
             copySummaryButton.setEnabled(available);
@@ -546,6 +548,11 @@ public final class MapActivity extends Activity {
         }
         if ((request != REQUEST_TXT && request != REQUEST_MAP_JSON)
                 || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (capturing) {
+            android.widget.Toast.makeText(this, "Termine l'écoute LiDAR avant d'importer un fichier",
+                android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
         final Uri uri = data.getData();
         importResult.setText("Analyse locale en cours…");
         importTxtButton.setEnabled(false);
@@ -623,6 +630,10 @@ public final class MapActivity extends Activity {
                         + "\n0 = noir, 255 = blanc en mode gris brut. "
                         + "Orientation physique et valeurs non validées.");
             } else {
+                if (activeCells == null) {
+                    heading.setText("AUCUNE GRILLE DÉCODABLE");
+                    metadata.setText("Les données reçues ne contiennent pas de grille Base64/LZ4 validée.");
+                }
                 importResult.setText(resultMessage);
             }
             unlock();
@@ -706,8 +717,8 @@ public final class MapActivity extends Activity {
     }
 
     private void unlock() {
-        importTxtButton.setEnabled(true);
-        importMapButton.setEnabled(true);
+        importTxtButton.setEnabled(!capturing);
+        importMapButton.setEnabled(!capturing);
     }
 
     private void clearPreview() {
