@@ -57,6 +57,9 @@ public final class MapActivity extends Activity {
     private Button captureShortButton, captureLongButton, copySummaryButton;
     private TextView captureStatus;
     private volatile boolean capturing;
+    private boolean analyzing, snapshotBusy;
+    private Button saveSnapshotButton, loadSnapshotButton, deleteSnapshotButton;
+    private TextView snapshotStatus;
     private String safeCaptureSummary;
     private Button rotateBtn, paletteBtn, zoomInBtn, zoomOutBtn, zoomFitBtn, exportBtn;
     private MapPreviewView mapView;
@@ -166,6 +169,19 @@ public final class MapActivity extends Activity {
         exportBtn.setOnClickListener(v -> confirmExportPng());
         setToolsEnabled(false);
 
+        LinearLayout savedPanel = panel(root, 15);
+        add(savedPanel, label("Ma carte sauvegardée", 18, TEXT, true), 0);
+        add(savedPanel, label("Un emplacement privé sur ce téléphone. Une grille sauvegardée n'est jamais présentée comme une carte en direct. Les données ne sont pas synchronisées.", 12, MUTED, false), 6);
+        snapshotStatus = label("Vérification de la sauvegarde locale…", 13, TEXT, false);
+        add(savedPanel, snapshotStatus, 9);
+        saveSnapshotButton = button(savedPanel, "Sauvegarder la grille affichée");
+        saveSnapshotButton.setOnClickListener(v -> confirmSaveSnapshot());
+        loadSnapshotButton = button(savedPanel, "Ouvrir la grille sauvegardée");
+        loadSnapshotButton.setOnClickListener(v -> loadSnapshot());
+        deleteSnapshotButton = button(savedPanel, "Supprimer la sauvegarde");
+        deleteSnapshotButton.setOnClickListener(v -> confirmDeleteSnapshot());
+        refreshSnapshotButtons();
+
         LinearLayout importPanel = panel(root, 15);
         add(importPanel, label("Charger une carte", 18, TEXT, true), 0);
         add(importPanel, label("Import volontaire depuis le téléphone. Aucune carte n'est envoyée sur Internet.", 12, MUTED, false), 5);
@@ -232,7 +248,7 @@ public final class MapActivity extends Activity {
      * No movement code is sent and no raw map data leave this process.
      */
     private void captureLidar(int seconds) {
-        if (capturing || destroyed) return;
+        if (capturing || analyzing || snapshotBusy || destroyed) return;
         capturing = true;
         safeCaptureSummary = null;
         updateCaptureButtons();
@@ -306,10 +322,12 @@ public final class MapActivity extends Activity {
     }
 
     private void updateCaptureButtons() {
-        if (captureShortButton != null) captureShortButton.setEnabled(!capturing);
-        if (captureLongButton != null) captureLongButton.setEnabled(!capturing);
-        if (importMapButton != null) importMapButton.setEnabled(!capturing);
-        if (importTxtButton != null) importTxtButton.setEnabled(!capturing);
+        boolean idle = !capturing && !analyzing && !snapshotBusy;
+        if (captureShortButton != null) captureShortButton.setEnabled(idle);
+        if (captureLongButton != null) captureLongButton.setEnabled(idle);
+        if (importMapButton != null) importMapButton.setEnabled(idle);
+        if (importTxtButton != null) importTxtButton.setEnabled(idle);
+        refreshSnapshotButtons();
         if (copySummaryButton != null) {
             boolean available = !capturing && safeCaptureSummary != null;
             copySummaryButton.setEnabled(available);
@@ -461,6 +479,7 @@ public final class MapActivity extends Activity {
         if (cells == null) mapView.setPreview(null);
         else renderActiveGrid();
         updateModeLabel();
+        refreshSnapshotButtons();
     }
 
     private void renderActiveGrid() {
@@ -548,15 +567,15 @@ public final class MapActivity extends Activity {
         }
         if ((request != REQUEST_TXT && request != REQUEST_MAP_JSON)
                 || result != RESULT_OK || data == null || data.getData() == null) return;
-        if (capturing) {
-            android.widget.Toast.makeText(this, "Termine l'écoute LiDAR avant d'importer un fichier",
+        if (capturing || analyzing || snapshotBusy) {
+            android.widget.Toast.makeText(this, "Une opération cartographique est déjà en cours",
                 android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         final Uri uri = data.getData();
         importResult.setText("Analyse locale en cours…");
-        importTxtButton.setEnabled(false);
-        importMapButton.setEnabled(false);
+        analyzing = true;
+        updateCaptureButtons();
         io.execute(() -> {
             try {
                 processImportedData(readBounded(uri), request);
@@ -567,8 +586,8 @@ public final class MapActivity extends Activity {
     }
 
     private void analyzeInBackground(String raw, int request) {
-        importTxtButton.setEnabled(false);
-        importMapButton.setEnabled(false);
+        analyzing = true;
+        updateCaptureButtons();
         io.execute(() -> {
             try {
                 processImportedData(raw, request);
@@ -716,12 +735,122 @@ public final class MapActivity extends Activity {
         return " • " + key + " (brut) : " + value;
     }
 
+    private android.util.AtomicFile snapshotFile() {
+        // Private internal no-backup storage: never included in Android Auto Backup.
+        return new android.util.AtomicFile(new java.io.File(getNoBackupFilesDir(), "kooma-map-v1.bin"));
+    }
+
+    private void refreshSnapshotButtons() {
+        if (snapshotStatus == null || deleteSnapshotButton == null) return;
+        boolean exists = snapshotFile().exists();
+        boolean idle = !capturing && !analyzing && !snapshotBusy;
+        saveSnapshotButton.setEnabled(idle && activeCells != null);
+        loadSnapshotButton.setEnabled(idle && exists);
+        deleteSnapshotButton.setEnabled(idle && exists);
+        snapshotStatus.setText(snapshotBusy ? "Opération locale en cours…"
+            : exists ? "Une sauvegarde privée est disponible (intégrité contrôlée à l'ouverture)."
+            : "Aucune grille sauvegardée sur ce téléphone.");
+    }
+
+    private void confirmSaveSnapshot() {
+        if (capturing || analyzing || snapshotBusy || activeCells == null) return;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Sauvegarder la grille ?")
+            .setMessage("Cette opération conserve les octets bruts dans l'espace privé de l'application et remplace la sauvegarde précédente. Aucun transfert réseau. Le plan peut être sensible.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Sauvegarder", (dialog, which) -> saveSnapshot())
+            .show();
+    }
+
+    private void saveSnapshot() {
+        if (capturing || analyzing || snapshotBusy || activeCells == null) return;
+        final MapSnapshot snapshot = new MapSnapshot(activeWidth, activeHeight,
+            System.currentTimeMillis(), activeCells);
+        snapshotBusy = true;
+        updateCaptureButtons();
+        io.execute(() -> {
+            android.util.AtomicFile file = snapshotFile();
+            java.io.FileOutputStream out = null;
+            boolean saved = false;
+            try {
+                out = file.startWrite();
+                snapshot.write(out);
+                file.finishWrite(out);
+                out = null;
+                try (InputStream in = file.openRead()) {
+                    MapSnapshot verified = MapSnapshot.read(in);
+                    saved = verified.width == snapshot.width && verified.height == snapshot.height
+                        && verified.savedAt == snapshot.savedAt
+                        && java.util.Arrays.equals(verified.cells, snapshot.cells);
+                }
+            } catch (Exception failure) {
+                if (out != null) file.failWrite(out);
+            }
+            final boolean ok = saved;
+            runOnUiThread(() -> {
+                if (destroyed) return;
+                snapshotBusy = false;
+                updateCaptureButtons();
+                snapshotStatus.setText(ok ? "Grille sauvegardée et relue avec succès."
+                    : "La sauvegarde n'a pas pu être vérifiée.");
+            });
+        });
+    }
+
+    private void loadSnapshot() {
+        if (capturing || analyzing || snapshotBusy) return;
+        snapshotBusy = true;
+        updateCaptureButtons();
+        io.execute(() -> {
+            MapSnapshot snapshot = null;
+            String analysis = null;
+            try (InputStream in = snapshotFile().openRead()) {
+                snapshot = MapSnapshot.read(in);
+                analysis = MapGridStatistics.summarize(snapshot.cells, 8);
+            } catch (Exception failure) {
+                snapshot = null;
+            }
+            final MapSnapshot loaded = snapshot;
+            final String summary = analysis;
+            runOnUiThread(() -> {
+                if (destroyed) return;
+                if (loaded != null) {
+                    setActiveGrid(loaded.cells, loaded.width, loaded.height);
+                    heading.setText("GRILLE SAUVEGARDÉE — PAS EN DIRECT");
+                    String date = java.text.DateFormat.getDateTimeInstance().format(
+                        new java.util.Date(loaded.savedAt));
+                    metadata.setText(loaded.width + " × " + loaded.height + " cellules • enregistrée le " + date);
+                    statistics.setText(summary);
+                    importResult.setText("Grille locale relue. Valeurs brutes, orientation et sens physiques non validés. Aucun contact avec le robot.");
+                }
+                snapshotBusy = false;
+                updateCaptureButtons();
+                snapshotStatus.setText(loaded != null ? "Sauvegarde ouverte et intégrité vérifiée."
+                    : "Lecture impossible : sauvegarde absente, incompatible ou altérée. L'aperçu précédent est conservé.");
+            });
+        });
+    }
+
+    private void confirmDeleteSnapshot() {
+        if (capturing || analyzing || snapshotBusy) return;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Supprimer la grille sauvegardée ?")
+            .setMessage("Seule la sauvegarde de KOOMA-I sur ce téléphone sera supprimée. Aucune commande ne sera envoyée au robot. L'aperçu ouvert, le cas échéant, reste temporairement en mémoire.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Supprimer", (dialog, which) -> {
+                if (capturing || analyzing || snapshotBusy) return;
+                snapshotFile().delete();
+                refreshSnapshotButtons();
+            }).show();
+    }
+
     private void unlock() {
-        importTxtButton.setEnabled(!capturing);
-        importMapButton.setEnabled(!capturing);
+        analyzing = false;
+        updateCaptureButtons();
     }
 
     private void clearPreview() {
+        if (capturing || analyzing || snapshotBusy) return;
         setActiveGrid(null, 0, 0);
         heading.setText("AUCUNE CARTE CHARGÉE");
         metadata.setText("Aucune grille réelle disponible. Importez un fichier LiDAR provenant du robot.");
