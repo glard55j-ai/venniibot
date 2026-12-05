@@ -2,6 +2,10 @@ package com.veniilocal;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -26,8 +30,9 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
- * Offline experimental cartography viewer. No robot commands, network use or upload.
- * Imported bytes are deliberately rendered as raw greys, NOT inferred walls.
+ * Experimental cartography viewer. Passive LOCAL robot-only LiDAR listening is
+ * explicitly user-triggered; there are no movement commands, uploads or cloud.
+ * Imported/observed bytes are raw greys, not inferred walls or real zones.
  */
 public final class MapActivity extends Activity {
     private static final int BACKGROUND = Color.rgb(249, 251, 250);
@@ -49,6 +54,10 @@ public final class MapActivity extends Activity {
     private LinearLayout zoneChoices;
     private int selectedZoneIndex = -1;
     private Button importTxtButton, importMapButton;
+    private Button captureShortButton, captureLongButton, copySummaryButton;
+    private TextView captureStatus;
+    private volatile boolean capturing;
+    private String safeCaptureSummary;
     private Button rotateBtn, paletteBtn, zoomInBtn, zoomOutBtn, zoomFitBtn, exportBtn;
     private MapPreviewView mapView;
     private LinearLayout technicalPanel;
@@ -95,6 +104,21 @@ public final class MapActivity extends Activity {
         add(status, heading, 0);
         metadata = label("En attente de données • la carte réelle du N1 Max n'est pas validée.", 13, MUTED, false);
         add(status, metadata, 6);
+
+        LinearLayout capturePanel = panel(root, 15);
+        add(capturePanel, label("Écouter le LiDAR du N1 Max", 18, TEXT, true), 0);
+        add(capturePanel, label("Connecte ton téléphone au Wi-Fi VENII. Pendant que le robot nettoie, lance une écoute passive : aucune commande de déplacement n'est envoyée.", 13, MUTED, false), 7);
+        captureStatus = label("Aucune écoute réalisée depuis cette page.", 13, TEXT, false);
+        add(capturePanel, captureStatus, 11);
+        captureShortButton = button(capturePanel, "Écouter pendant 15 s");
+        captureShortButton.setOnClickListener(v -> captureLidar(15));
+        captureLongButton = button(capturePanel, "Écouter pendant 45 s (recommandé)");
+        captureLongButton.setOnClickListener(v -> captureLidar(45));
+        copySummaryButton = button(capturePanel, "Copier le rapport sans données privées");
+        copySummaryButton.setEnabled(false);
+        copySummaryButton.setAlpha(0.5f);
+        copySummaryButton.setOnClickListener(v -> copySafeCaptureSummary());
+        add(capturePanel, label("Seuls les codes, comptes, types et tailles sont copiés. Les données cartographiques brutes restent en mémoire temporaire.", 12, MUTED, false), 7);
 
         LinearLayout mapCard = panel(root, 15);
         add(mapCard, label("Aperçu de la grille", 18, TEXT, true), 0);
@@ -201,6 +225,109 @@ public final class MapActivity extends Activity {
             importResult.setText("Analyse locale des données reçues pendant la dernière écoute LiDAR…");
             analyzeInBackground(candidates, REQUEST_TXT);
         }
+    }
+
+    /**
+     * Listen only to the known local discovery/auth/status channel.
+     * No movement code is sent and no raw map data leave this process.
+     */
+    private void captureLidar(int seconds) {
+        if (capturing || destroyed) return;
+        capturing = true;
+        safeCaptureSummary = null;
+        updateCaptureButtons();
+        // Prevent a previously imported map being mistaken for the current live scan.
+        setActiveGrid(null, 0, 0);
+        heading.setText("ÉCOUTE LOCALE EN COURS");
+        metadata.setText("Aucune carte encore reçue • écoute de " + seconds + " secondes.");
+        statistics.setText("Statistiques : en attente de données LiDAR.");
+        captureStatus.setText("Écoute pendant " + seconds + " s… Le nettoyage, s'il est en cours, continue indépendamment.");
+        importResult.setText("Analyse en attente de données du robot.");
+
+        io.execute(() -> {
+            VeniiClient.LidarReport report = null;
+            String errorMessage = null;
+            ConnectivityManager cm = null;
+            Network original = null;
+            boolean changedBinding = false;
+            try {
+                cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm == null) throw new IllegalStateException("Gestionnaire Wi-Fi indisponible");
+                original = cm.getBoundNetworkForProcess();
+                Network robotNetwork = null;
+                for (Network network : cm.getAllNetworks()) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        robotNetwork = network;
+                        break;
+                    }
+                }
+                if (robotNetwork == null)
+                    throw new IllegalStateException("Aucun réseau Wi-Fi détecté. Connecte le téléphone au Wi-Fi VENII.");
+                if (!robotNetwork.equals(original)) {
+                    if (!cm.bindProcessToNetwork(robotNetwork))
+                        throw new IllegalStateException("Impossible de sélectionner le réseau Wi-Fi du téléphone.");
+                    changedBinding = true;
+                }
+                report = VeniiClient.listenForLidar(seconds);
+            } catch (Exception failure) {
+                errorMessage = "Écoute impossible : " + failure.getClass().getSimpleName()
+                    + ". Vérifie le Wi-Fi VENII et réessaie depuis la page Cartographie.";
+            } finally {
+                if (changedBinding && cm != null) cm.bindProcessToNetwork(original);
+            }
+            final VeniiClient.LidarReport result = report;
+            final String failed = errorMessage;
+            runOnUiThread(() -> {
+                if (destroyed) return;
+                capturing = false;
+                if (failed != null) {
+                    captureStatus.setText(failed);
+                    heading.setText("AUCUNE CARTE REÇUE");
+                    metadata.setText("Impossible d'observer le robot pendant cette tentative.");
+                    importResult.setText("Aucun fichier ni carte reçu lors de cette tentative.");
+                } else if (result != null) {
+                    safeCaptureSummary = result.summary();
+                    captureStatus.setText("Rapport d'écoute (données privées masquées) :\n"
+                        + safeCaptureSummary);
+                    if (result.hasPayload()) {
+                        importResult.setText("Données candidates reçues : analyse locale du format en cours…");
+                        analyzeInBackground(result.rawPayloads(), REQUEST_TXT);
+                    } else {
+                        heading.setText("AUCUNE GRILLE REÇUE");
+                        metadata.setText("Aucun contenu candidat cartographique dans cette écoute.");
+                        importResult.setText("Aucun bloc cartographique décodable reçu. "
+                            + "Les signaux de position éventuels ne constituent pas une carte.");
+                    }
+                }
+                updateCaptureButtons();
+            });
+        });
+    }
+
+    private void updateCaptureButtons() {
+        if (captureShortButton != null) captureShortButton.setEnabled(!capturing);
+        if (captureLongButton != null) captureLongButton.setEnabled(!capturing);
+        if (copySummaryButton != null) {
+            boolean available = !capturing && safeCaptureSummary != null;
+            copySummaryButton.setEnabled(available);
+            copySummaryButton.setAlpha(available ? 1f : 0.5f);
+        }
+    }
+
+    private void copySafeCaptureSummary() {
+        if (safeCaptureSummary == null) return;
+        android.content.ClipboardManager clipboard =
+            (android.content.ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            android.widget.Toast.makeText(this, "Presse-papiers indisponible",
+                android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
+            "KOOMA-I • écoute LiDAR", "KOOMA-I • Rapport d'écoute LiDAR\n" + safeCaptureSummary));
+        android.widget.Toast.makeText(this, "Rapport sans valeurs privées copié",
+            android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private GradientDrawable shape(int color, int radius, int line) {
