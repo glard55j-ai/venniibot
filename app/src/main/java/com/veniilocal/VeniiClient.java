@@ -201,6 +201,70 @@ public final class VeniiClient {
         return report;
     }
 
+    /** Explicit diagnostic: at most six known status requests, no motion/settings commands. */
+    public static LidarReport pollPositions(Network network, LidarProgress progress,
+                                           java.util.function.BooleanSupplier cancelled) {
+        LidarReport report = new LidarReport();
+        report.polling = true;
+        try (Session session = openSession(network, report)) {
+            long deadline = System.nanoTime() + 60_000_000_000L;
+            for (int i = 0; i < 6; i++) {
+                if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                    report.end = "Suivi interrompu par l'utilisateur."; return report;
+                }
+                if (System.nanoTime() >= deadline) break;
+                send(session.socket, envelope(STATUS, session.mac));
+                report.pollRequests++;
+                // Do not reuse a socket after any incomplete frame or read timeout.
+                long responseEnd = Math.min(deadline, System.nanoTime() + 9_000_000_000L);
+                java.io.InputStream input = new java.io.FilterInputStream(session.socket.getInputStream()) {
+                    @Override public int read(byte[] b, int off, int len) throws IOException {
+                        if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())
+                            throw new java.io.InterruptedIOException("Suivi interrompu");
+                        long remaining = responseEnd - System.nanoTime();
+                        if (remaining <= 0) throw new SocketTimeoutException();
+                        session.socket.setSoTimeout((int)Math.max(1L, (remaining + 999999L) / 1000000L));
+                        return super.read(b, off, len);
+                    }
+                };
+                boolean received = false;
+                for (int frame = 0; frame < 8; frame++) {
+                    Object reply = new JSONTokener(VeniiFrameCodec.decodeFrame(input, 1048576)).nextValue();
+                    report.observe(reply);
+                    if (extract(reply).containsKey(STATUS)) {
+                        report.pollResponses++;
+                        received = true;
+                        break;
+                    }
+                }
+                if (progress != null) progress.update(report.trackingSummary());
+                if (!received) { report.end = "Aucune réponse 888 dans la limite de trames."; return report; }
+                if (i < 5) {
+                    for (int delay = 0; delay < 10; delay++) {
+                        if (cancelled.getAsBoolean() || System.nanoTime() >= deadline) break;
+                        Thread.sleep(500);
+                    }
+                }
+            }
+            report.end = "Suivi périodique terminé (requêtes limitées).";
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            report.end = "Suivi interrompu.";
+        } catch (Exception failure) {
+            report.end = "Suivi arrêté : " + failure.getClass().getSimpleName()
+                + ". Aucun renvoi automatique après erreur.";
+        } finally {
+            report.position.discardRaw();
+            report.trajectory.discardRaw();
+        }
+        return report;
+    }
+
+    public static final class PositionPoint {
+        public final double x, y;
+        PositionPoint(double x, double y) { this.x = x; this.y = y; }
+    }
+
     public static final class LidarReport {
         private final java.util.TreeMap<Integer, Integer> counts = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, Integer> sizes = new java.util.TreeMap<>();
@@ -209,6 +273,53 @@ public final class VeniiClient {
         private final java.util.TreeMap<Integer, Integer> payloadRanks = new java.util.TreeMap<>();
         private int mapEntityMessages, validMapMessages, binaryMapMessages, lastBinarySize;
         private int frames, items, omitted;
+        private boolean polling;
+        private int pollRequests, pollResponses;
+        private final java.util.ArrayList<PositionPoint> points = new java.util.ArrayList<>();
+        private String otherField = "non identifié";
+        private Boolean collectValue;
+        public java.util.List<PositionPoint> localPoints() {
+            return new java.util.ArrayList<>(points);
+        }
+        public String localPositionDetails() {
+            String last = "Aucune coordonnée numérique reçue.";
+            if (!points.isEmpty()) {
+                PositionPoint p = points.get(points.size()-1);
+                last = "Dernier point brut : x = " + p.x + " ; y = " + p.y;
+            }
+            return last + "\nAutre champ : " + otherField
+                + "\n1707 (valeur reçue, non modifiée) : "
+                + (collectValue == null ? "non reçu" : collectValue.toString());
+        }
+
+        private void observeLocalPosition(Object content, String raw) {
+            if (raw.length() > 65536) return;
+            Object object = content;
+            try {
+                if (object instanceof String) object = new JSONTokener(raw).nextValue();
+                if (!(object instanceof JSONObject)) return;
+                JSONObject obj = (JSONObject)object;
+                Object x = obj.opt("x"), y = obj.opt("y");
+                if (!(x instanceof Number) || !(y instanceof Number)) return;
+                double px = ((Number)x).doubleValue(), py = ((Number)y).doubleValue();
+                if (!Double.isFinite(px) || !Double.isFinite(py)) return;
+                if (points.size() < 128) points.add(new PositionPoint(px, py));
+                otherField = "aucun autre champ unique";
+                if (obj.length() == 3) {
+                    java.util.Iterator<String> keys = obj.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        if ("x".equals(key) || "y".equals(key)) continue;
+                        Object value = obj.opt(key);
+                        if (key.matches("[A-Za-z_][A-Za-z0-9_]{0,31}")) {
+                            otherField = key + " ("
+                                + (value instanceof Number ? "numérique" : value instanceof Boolean ? "booléen" : "autre type")
+                                + ")";
+                        } else otherField = "nom non affiché";
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
         // Only bounded temporary samples; no coordinates, raw values or hashes are exported.
         private final TrackingSignal position = new TrackingSignal();
         private final TrackingSignal trajectory = new TrackingSignal();
@@ -257,7 +368,9 @@ public final class VeniiClient {
         }
 
         public String trackingSummary() {
-            return "Position candidate (1600) : " + position.description()
+            return (polling ? "Lectures 888 : " + pollResponses + "/" + pollRequests
+                + " • points numériques retenus : " + points.size() + "\n" : "")
+                + "Position candidate (1600) : " + position.description()
                 + "\nTrajectoire candidate (1599) : " + trajectory.description()
                 + "\nGrilles 1219 décodables : " + validMapMessages
                 + "\nCes signaux ne prouvent ni déplacement ni coordonnées physiques validées.";
@@ -307,8 +420,12 @@ public final class VeniiClient {
             String raw = content == null || content == JSONObject.NULL ? "" : String.valueOf(content);
             kinds.put(id, safeShape(content));
             sizes.put(id, raw.getBytes(StandardCharsets.UTF_8).length);
-            if (id == 1600) position.observe(content, raw);
-            else if (id == 1599) trajectory.observe(content, raw);
+            if (id == 1600) {
+                position.observe(content, raw);
+                if (polling) observeLocalPosition(content, raw);
+            } else if (id == 1599) trajectory.observe(content, raw);
+            else if (id == 1707 && polling && content instanceof Boolean)
+                collectValue = (Boolean)content;
             // Venii 1.2.9 receives 1219 as MapEntity JSON and 1220 as Base64 binary
             // on both TCP and MQTT. These are incoming reports, NOT known query commands.
             if (mapPayload(id) && !raw.isEmpty() && raw.length() <= 500000) {
