@@ -8,8 +8,8 @@ android {
         applicationId 'com.veniilocal.app'
         minSdk 26
         targetSdk 36
-        versionCode 37
-        versionName '5.9-manual-zones'
+        versionCode 38
+        versionName '6.0-position-poll'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
