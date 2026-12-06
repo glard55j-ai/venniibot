@@ -62,7 +62,11 @@ public final class MapActivity extends Activity {
     private LinearLayout drawnZoneList;
     private Button importTxtButton, importMapButton;
     private Button captureShortButton, captureLongButton, copySummaryButton;
-    private TextView captureStatus, trackingStatus;
+    private TextView captureStatus, trackingStatus, localPositionStatus;
+    private Button pollButton, stopPollButton;
+    private PositionPlot positionPlot;
+    private volatile boolean pollCancelled;
+    private boolean polling;
     private volatile boolean capturing;
     private boolean analyzing, snapshotBusy;
     private Button saveSnapshotButton, loadSnapshotButton, deleteSnapshotButton;
@@ -136,6 +140,23 @@ public final class MapActivity extends Activity {
         add(trackingPanel, label("Suivi des signaux reçus pendant une écoute. Aucun parcours artificiel.", 12, MUTED, false), 6);
         trackingStatus = label("Aucune observation disponible. Lance une écoute LiDAR pour rechercher les rapports 1600 et 1599.", 13, TEXT, false);
         add(trackingPanel, trackingStatus, 8);
+        pollButton = button(trackingPanel, "Suivre les positions (6 lectures 888 max.)");
+        pollButton.setOnClickListener(v -> captureLidar(45, true));
+        stopPollButton = button(trackingPanel, "Arrêter le suivi");
+        stopPollButton.setEnabled(false);
+        stopPollButton.setOnClickListener(v -> {
+            pollCancelled = true;
+            stopPollButton.setEnabled(false);
+            localPositionStatus.setText("Arrêt demandé • aucune nouvelle requête. Attente de la fin de lecture en cours.");
+        });
+        localPositionStatus = label("Les valeurs brutes seront affichées ici après le suivi. Ne partage pas une capture contenant des coordonnées privées.", 12, MUTED, false);
+        add(trackingPanel, localPositionStatus, 8);
+        positionPlot = new PositionPlot();
+        positionPlot.setBackground(shape(PALE, 14, LINE));
+        LinearLayout.LayoutParams plotParams = new LinearLayout.LayoutParams(-1, dp(220));
+        plotParams.topMargin = dp(9);
+        trackingPanel.addView(positionPlot, plotParams);
+        add(trackingPanel, label("Nuage de points bruts, axes non calibrés. Aucun mur, aucun parcours continu et aucune direction physique déduits. Les points ne sont pas sauvegardés.", 12, MUTED, false), 6);
 
         LinearLayout mapCard = panel(root, 15);
         add(mapCard, label("Aperçu de la grille", 18, TEXT, true), 0);
@@ -277,17 +298,26 @@ public final class MapActivity extends Activity {
      * Listen only to the known local discovery/auth/status channel.
      * No movement code is sent and no raw map data leave this process.
      */
-    private void captureLidar(int seconds) {
+    private void captureLidar(int seconds) { captureLidar(seconds, false); }
+
+    private void captureLidar(int seconds, boolean repeated) {
         if (capturing || analyzing || snapshotBusy || destroyed) return;
         capturing = true;
+        polling = repeated;
+        pollCancelled = false;
+        positionPlot.setPoints(java.util.Collections.emptyList());
+        localPositionStatus.setText(repeated ? "Lecture des coordonnées en cours…"
+            : "Les coordonnées privées ne sont pas retenues pendant l'écoute passive.");
         safeCaptureSummary = null;
         updateCaptureButtons();
         // Prevent a previously imported map being mistaken for the current live scan.
         setActiveGrid(null, 0, 0);
         heading.setText("ÉCOUTE LOCALE EN COURS");
-        metadata.setText("Aucune carte encore reçue • écoute de " + seconds + " secondes.");
+        metadata.setText(repeated ? "Aucune carte encore reçue • lecture répétée de l'état."
+            : "Aucune carte encore reçue • écoute de " + seconds + " secondes.");
         statistics.setText("Statistiques : en attente de données LiDAR.");
-        captureStatus.setText("Écoute pendant " + seconds + " s… Le nettoyage, s'il est en cours, continue indépendamment.");
+        captureStatus.setText(repeated ? "Suivi : six lectures d'état au maximum. Aucun ordre de mouvement."
+            : "Écoute pendant " + seconds + " s… Le nettoyage, s'il est en cours, continue indépendamment.");
         importResult.setText("Analyse en attente de données du robot.");
         trackingStatus.setText("Écoute en cours • en attente des premiers messages du robot.");
 
@@ -320,10 +350,11 @@ public final class MapActivity extends Activity {
                 }
                 if (robotNetwork == null)
                     throw new IllegalStateException("Aucun réseau Wi-Fi détecté. Connecte le téléphone au Wi-Fi VENII.");
-                report = VeniiClient.listenForLidar(robotNetwork, seconds, observation ->
-                    runOnUiThread(() -> {
-                        if (!destroyed && capturing) trackingStatus.setText("OBSERVATION EN COURS\n" + observation);
-                    }));
+                VeniiClient.LidarProgress progress = observation -> runOnUiThread(() -> {
+                    if (!destroyed && capturing) trackingStatus.setText("OBSERVATION EN COURS\n" + observation);
+                });
+                report = repeated ? VeniiClient.pollPositions(robotNetwork, progress, () -> pollCancelled || destroyed)
+                    : VeniiClient.listenForLidar(robotNetwork, seconds, progress);
             } catch (Exception failure) {
                 errorMessage = "Écoute impossible : " + failure.getClass().getSimpleName()
                     + ". Vérifie le Wi-Fi VENII et réessaie depuis la page Cartographie.";
@@ -333,7 +364,9 @@ public final class MapActivity extends Activity {
             runOnUiThread(() -> {
                 if (destroyed) return;
                 capturing = false;
+                polling = false;
                 if (failed != null) {
+                    if (repeated) localPositionStatus.setText("Aucune coordonnée : connexion impossible.");
                     captureStatus.setText(failed);
                     trackingStatus.setText("Aucune observation : connexion impossible.");
                     heading.setText("AUCUNE CARTE REÇUE");
@@ -341,7 +374,12 @@ public final class MapActivity extends Activity {
                     importResult.setText("Aucun fichier ni carte reçu lors de cette tentative.");
                 } else if (result != null) {
                     safeCaptureSummary = result.summary();
-                    trackingStatus.setText("RÉSULTAT DE LA DERNIÈRE ÉCOUTE\n" + result.trackingSummary());
+                    trackingStatus.setText("RÉSULTAT DE LA DERNIÈRE OBSERVATION\n" + result.trackingSummary());
+                    if (repeated) {
+                        localPositionStatus.setText(result.localPositionDetails()
+                            + "\nUnités et signification à vérifier.");
+                        positionPlot.setPoints(result.localPoints());
+                    }
                     captureStatus.setText("Rapport d'écoute (données privées masquées) :\n"
                         + safeCaptureSummary);
                     if (result.hasPayload()) {
@@ -363,6 +401,8 @@ public final class MapActivity extends Activity {
         boolean idle = !capturing && !analyzing && !snapshotBusy;
         if (captureShortButton != null) captureShortButton.setEnabled(idle);
         if (captureLongButton != null) captureLongButton.setEnabled(idle);
+        if (pollButton != null) pollButton.setEnabled(idle);
+        if (stopPollButton != null) stopPollButton.setEnabled(capturing && polling && !pollCancelled);
         if (importMapButton != null) importMapButton.setEnabled(idle);
         if (importTxtButton != null) importTxtButton.setEnabled(idle);
         refreshSnapshotButtons();
@@ -1209,7 +1249,70 @@ public final class MapActivity extends Activity {
         }
     }
 
+    /** Only real samples, displayed on a separate, uncalibrated scatter plot. */
+    private final class PositionPlot extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private java.util.List<VeniiClient.PositionPoint> points = java.util.Collections.emptyList();
+        PositionPlot() { super(MapActivity.this); }
+        void setPoints(java.util.List<VeniiClient.PositionPoint> samples) {
+            points = new java.util.ArrayList<>(samples);
+            setContentDescription("Graphique brut : " + points.size() + " points reçus, axes non calibrés");
+            invalidate();
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float left = dp(36), right = getWidth() - dp(22);
+            float top = dp(22), bottom = getHeight() - dp(30);
+            if (right <= left || bottom <= top) return;
+            p.setStyle(Paint.Style.FILL);
+            p.setTextSize(dp(12));
+            p.setColor(MUTED);
+            if (points.isEmpty()) {
+                p.setTextAlign(Paint.Align.CENTER);
+                canvas.drawText("Aucune position reçue", getWidth()/2f, getHeight()/2f, p);
+                p.setTextAlign(Paint.Align.LEFT);
+                return;
+            }
+            double norm = 1;
+            for (VeniiClient.PositionPoint point : points)
+                norm = Math.max(norm, Math.max(Math.abs(point.x), Math.abs(point.y)));
+            double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
+            double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
+            for (VeniiClient.PositionPoint point : points) {
+                double x = point.x/norm, y = point.y/norm;
+                minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+                minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+            }
+            double span = Math.max(maxX-minX, maxY-minY);
+            double cx = (minX+maxX)/2, cy = (minY+maxY)/2;
+            double radius = Math.min(right-left, bottom-top)*0.42;
+            p.setColor(LINE); p.setStrokeWidth(dp(1));
+            canvas.drawLine(left, bottom, right, bottom, p);
+            canvas.drawLine(left, bottom, left, top, p);
+            p.setColor(MUTED);
+            canvas.drawText("x brut", right-dp(32), bottom+dp(18), p);
+            canvas.drawText("y", left-dp(18), top+dp(8), p);
+            for (int i=0;i<points.size();i++) {
+                VeniiClient.PositionPoint point = points.get(i);
+                double dx = span == 0 ? 0 : (point.x/norm-cx)/span;
+                double dy = span == 0 ? 0 : (point.y/norm-cy)/span;
+                float x = (left+right)/2f + (float)(2*radius*dx);
+                float y = (top+bottom)/2f - (float)(2*radius*dy);
+                p.setColor(i==points.size()-1 ? DARK_GREEN : GREEN);
+                canvas.drawCircle(x, y, dp(i==points.size()-1 ? 6 : 3), p);
+            }
+            p.setColor(MUTED);
+            canvas.drawText(points.size() + " échantillon(s)", left, top-dp(5), p);
+        }
+    }
+
+    @Override protected void onPause() {
+        if (polling) pollCancelled = true;
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        pollCancelled = true;
         destroyed = true;
         io.shutdownNow();
         super.onDestroy();
