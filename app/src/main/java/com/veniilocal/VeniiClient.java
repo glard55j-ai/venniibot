@@ -301,6 +301,70 @@ public final class VeniiClient {
         private final java.util.ArrayList<PositionPoint> points = new java.util.ArrayList<>();
         private String otherField = "non identifié";
         private Boolean collectValue;
+        private Integer reportType;
+        private int mapWithUrl, mapUrlWithoutGrid, mapWithLengths, mapWithAreas;
+        private int mapWithChargePos, mapObjects, mapWithoutKnownFields;
+
+        /** Local-only values; deliberately excluded from the copied report. */
+        public String localMapSettings() {
+            String type = "non reçu ou non reconnu";
+            if (reportType != null) {
+                switch (reportType) {
+                    case 0: type = "0 — NULL"; break;
+                    case 1: type = "1 — AUTO"; break;
+                    case 2: type = "2 — RECT"; break;
+                    case 3: type = "3 — LOCATION"; break;
+                    case 4: type = "4 — SITU"; break;
+                }
+            }
+            return "1707 (isOpenMapUpload dans Venii) : "
+                + (collectValue == null ? "non reçu ou non reconnu" : collectValue.toString())
+                + "\n889 (type de rapport selon Venii) : " + type
+                + "\nValeurs observées, jamais modifiées. Un envoi de carte vers le réseau local n'est pas garanti.";
+        }
+
+        private static Boolean reportedBoolean(Object value) {
+            if (value instanceof Boolean) return (Boolean)value;
+            if (value instanceof String) {
+                String v = ((String)value).trim();
+                if ("true".equalsIgnoreCase(v)) return true;
+                if ("false".equalsIgnoreCase(v)) return false;
+            }
+            return null;
+        }
+
+        private static Integer reportedType(Object value) {
+            if (!(value instanceof Number) && !(value instanceof String)) return null;
+            String v = String.valueOf(value).trim();
+            return v.matches("[0-4]") ? Integer.valueOf(v) : null;
+        }
+
+        private static boolean nonemptyString(JSONObject obj, String key) {
+            Object v = obj.opt(key);
+            return v instanceof String && !((String)v).trim().isEmpty();
+        }
+
+        private void observeMapMetadata(String raw) {
+            try {
+                Object value = new JSONTokener(raw).nextValue();
+                if (!(value instanceof JSONObject)) return;
+                JSONObject obj = (JSONObject)value;
+                mapObjects++;
+                boolean url = nonemptyString(obj, "url");
+                boolean grid = nonemptyString(obj, "map");
+                if (url) mapWithUrl++;
+                if (url && !grid) mapUrlWithoutGrid++;
+                boolean lengths = obj.opt("base64_len") instanceof Number || obj.opt("lz4_len") instanceof Number;
+                boolean areas = obj.opt("area") instanceof JSONArray;
+                boolean charge = obj.opt("chargeHandlePos") instanceof JSONArray;
+                if (lengths) mapWithLengths++;
+                if (areas) mapWithAreas++;
+                if (charge) mapWithChargePos++;
+                if (!url && !grid && !lengths && !areas && !charge &&
+                    !obj.has("width") && !obj.has("height") && !obj.has("pathId"))
+                    mapWithoutKnownFields++;
+            } catch (Exception malformed) { /* No guess about non-JSON content. */ }
+        }
         public java.util.List<PositionPoint> localPoints() {
             return new java.util.ArrayList<>(points);
         }
@@ -405,7 +469,7 @@ public final class VeniiClient {
         private static boolean mapPayload(int id) { return id == 1219 || id == 1220 || id == 800064; }
 
         private static boolean profiled(int id) {
-            return candidate(id) || id == 1599 || id == 1600 || id == 1707;
+            return candidate(id) || id == 889 || id == 1599 || id == 1600 || id == 1702 || id == 1703 || id == 1707;
         }
 
         /** Safe shape output: no content values, coordinates, SSIDs, auth data or arbitrary keys. */
@@ -447,8 +511,9 @@ public final class VeniiClient {
                 position.observe(content, raw);
                 if (polling) observeLocalPosition(content, raw);
             } else if (id == 1599) trajectory.observe(content, raw);
-            else if (id == 1707 && polling && content instanceof Boolean)
-                collectValue = (Boolean)content;
+            else if (id == 1707) collectValue = reportedBoolean(content);
+            else if (id == 889) reportType = reportedType(content);
+            if (id == 1219 && !raw.isEmpty() && raw.length() <= 500000) observeMapMetadata(raw);
             // Venii 1.2.9 receives 1219 as MapEntity JSON and 1220 as Base64 binary
             // on both TCP and MQTT. These are incoming reports, NOT known query commands.
             if (mapPayload(id) && raw.length() > 500000) oversizedCandidates++;
@@ -512,7 +577,7 @@ public final class VeniiClient {
             }
             b.append(found ? "Codes candidats reçus, interprétation à vérifier." : "Aucun code candidat reçu pendant cet essai. Cela ne prouve pas leur indisponibilité.").append("\n");
             b.append("Signaux auxiliaires observés (valeurs masquées) :\n");
-            for (int id : new int[]{1599, 1600, 1707}) {
+            for (int id : new int[]{889, 1599, 1600, 1702, 1703, 1707}) {
                 b.append(id).append(" : ").append(counts.getOrDefault(id, 0));
                 if (kinds.containsKey(id))
                     b.append(" • ").append(kinds.get(id))
@@ -525,6 +590,15 @@ public final class VeniiClient {
             b.append("1219 : ").append(mapEntityMessages)
                 .append(" objet(s) avec largeur, hauteur et champ map ; ")
                 .append(validMapMessages).append(" grille(s) Base64/LZ4 effectivement décodable(s).\n");
+            b.append("1219, métadonnées des objets JSON directs (valeurs masquées) : ")
+                .append(mapObjects).append(" objet(s), ")
+                .append(mapWithUrl).append(" avec URL, ")
+                .append(mapUrlWithoutGrid).append(" avec URL mais sans champ map non vide, ")
+                .append(mapWithLengths).append(" avec tailles Base64/LZ4, ")
+                .append(mapWithAreas).append(" avec tableau area, ")
+                .append(mapWithChargePos).append(" avec tableau chargeHandlePos, ")
+                .append(mapWithoutKnownFields).append(" sans champ cartographique reconnu.\n");
+            b.append("Aucune URL n'est ouverte. Les valeurs 1707/889 restent visibles uniquement sur le téléphone.\n");
             b.append("1220 : ").append(binaryMapMessages)
                 .append(" contenu(s) Base64 décodable(s) en octets ; dernier bloc : ")
                 .append(lastBinarySize).append(" octets. Format interne non identifié.\n");
