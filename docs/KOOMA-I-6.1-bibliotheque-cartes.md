@@ -1,0 +1,7 @@
+# KOOMA-I 6.1 — Bibliothèque locale de cartes
+
+Cinq emplacements privés indépendants dans Cartographie → Mes cartes sauvegardées. La carte 1 conserve le fichier historique kooma-map-v1.bin, compatible KMP1/KMP2. Les cartes 2 à 5 ont chacune un fichier AtomicFile distinct ; choisir l'emplacement avant sauvegarde, ouverture ou suppression. Remplacement et suppression après confirmation. Aucune sauvegarde automatique. Les grilles relues sont marquées « PAS EN DIRECT ».
+
+Les annotations manuelles sont maintenant stockées par empreinte exacte de grille et métadonnées, jusqu'à 12 ensembles de 12 rectangles chacun. Migration du précédent ensemble local sans modification de ses coordonnées. Les cartes identiques partagent le même ensemble ; des octets ou métadonnées différents ne récupèrent jamais les zones d'une autre grille. La suppression d'une carte ne supprime pas ses annotations ; les zones restent supprimables individuellement en ouvrant la grille correspondante, ou toutes ensemble via une action confirmée. Aucun effacement silencieux à la limite. Les emplacements sont numérotés, pas encore renommables.
+
+Toutes les fonctions de la 6.0 (lecture périodique des positions) sont conservées. Aucun ordre de déplacement ou de nettoyage par zone ajouté. Le protocole de réception de la vraie carte et la transformation physique des coordonnées restent à valider. Les tests existants de sauvegardes, empreintes et rectangles sont conservés ; la bibliothèque multi-emplacements doit encore être testée sur Android.
