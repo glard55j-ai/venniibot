@@ -144,7 +144,7 @@ public final class MapActivity extends Activity {
         add(trackingPanel, label("Suivi des signaux reçus pendant une écoute. Aucun parcours artificiel.", 12, MUTED, false), 6);
         trackingStatus = label("Aucune observation disponible. Lance une écoute LiDAR pour rechercher les rapports 1600 et 1599.", 13, TEXT, false);
         add(trackingPanel, trackingStatus, 8);
-        pollButton = button(trackingPanel, "Suivre les positions (6 lectures 888 max.)");
+        pollButton = button(trackingPanel, "Collecte carte et positions (90 s max.)");
         pollButton.setOnClickListener(v -> captureLidar(45, true));
         stopPollButton = button(trackingPanel, "Arrêter le suivi");
         stopPollButton.setEnabled(false);
@@ -336,7 +336,7 @@ public final class MapActivity extends Activity {
         metadata.setText(repeated ? "Aucune carte encore reçue • lecture répétée de l'état."
             : "Aucune carte encore reçue • écoute de " + seconds + " secondes.");
         statistics.setText("Statistiques : en attente de données LiDAR.");
-        captureStatus.setText(repeated ? "Suivi : six lectures d'état au maximum. Aucun ordre de mouvement."
+        captureStatus.setText(repeated ? "Écoute continue jusqu’à 90 s après connexion. Six lectures 888 maximum, sans ordre de mouvement."
             : "Écoute pendant " + seconds + " s… Le nettoyage, s'il est en cours, continue indépendamment.");
         importResult.setText("Analyse en attente de données du robot.");
         trackingStatus.setText("Écoute en cours • en attente des premiers messages du robot.");
