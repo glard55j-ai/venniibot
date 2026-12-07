@@ -215,6 +215,7 @@ public final class VeniiClient {
             boolean waiting = false;
             java.io.InputStream raw = session.socket.getInputStream();
             int frames = 0;
+            long nextProgress = 0L;
             while (System.nanoTime() < deadline && frames < 240) {
                 if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
                     report.end = "Suivi interrompu par l'utilisateur."; return report;
@@ -264,7 +265,11 @@ public final class VeniiClient {
                     report.pollResponses++;
                     nextRequest = System.nanoTime() + 5_000_000_000L;
                 }
-                if (progress != null) progress.update(report.trackingSummary());
+                long progressTime = System.nanoTime();
+                if (progress != null && progressTime >= nextProgress) {
+                    progress.update(report.trackingSummary());
+                    nextProgress = progressTime + 1_000_000_000L;
+                }
             }
             report.end = frames >= 240 ? "Limite de 240 trames atteinte."
                 : "Fenêtre continue de 90 s terminée.";
@@ -289,7 +294,7 @@ public final class VeniiClient {
         private final java.util.TreeMap<Integer, String> kinds = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, String> payloads = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, Integer> payloadRanks = new java.util.TreeMap<>();
-        private int mapEntityMessages, validMapMessages, binaryMapMessages, lastBinarySize;
+        private int mapEntityMessages, validMapMessages, binaryMapMessages, lastBinarySize, oversizedCandidates;
         private int frames, items, omitted;
         private boolean polling;
         private int pollRequests, pollResponses;
@@ -446,6 +451,7 @@ public final class VeniiClient {
                 collectValue = (Boolean)content;
             // Venii 1.2.9 receives 1219 as MapEntity JSON and 1220 as Base64 binary
             // on both TCP and MQTT. These are incoming reports, NOT known query commands.
+            if (mapPayload(id) && raw.length() > 500000) oversizedCandidates++;
             if (mapPayload(id) && !raw.isEmpty() && raw.length() <= 500000) {
                 int rank = 0;
                 if (id == 1219) {
@@ -529,6 +535,7 @@ public final class VeniiClient {
                 if (!profiled(entry.getKey())) b.append(entry.getKey()).append("×").append(entry.getValue()).append(" ");
             if (omitted>0) b.append(" • éléments non listés : ").append(omitted);
             b.append("\nContenus carte conservés en mémoire : ").append(payloads.size()).append(" (contenu borné le mieux reconnu par code).");
+            b.append("\nCandidats ignorés (plus de 500 000 caractères) : ").append(oversizedCandidates).append(".");
             return b.toString();
         }
     }
