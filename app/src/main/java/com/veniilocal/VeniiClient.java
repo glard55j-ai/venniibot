@@ -201,58 +201,76 @@ public final class VeniiClient {
         return report;
     }
 
-    /** Explicit diagnostic: at most six known status requests, no motion/settings commands. */
+    /** Explicit diagnostic: continuous receive between at most six known status requests.
+     * No motion or settings messages. A timeout after starting a frame ends the session;
+     * an idle timeout before its first byte does not lose any frame data.
+     */
     public static LidarReport pollPositions(Network network, LidarProgress progress,
                                            java.util.function.BooleanSupplier cancelled) {
         LidarReport report = new LidarReport();
         report.polling = true;
         try (Session session = openSession(network, report)) {
-            long deadline = System.nanoTime() + 60_000_000_000L;
-            for (int i = 0; i < 6; i++) {
+            long deadline = System.nanoTime() + 90_000_000_000L;
+            long nextRequest = System.nanoTime(), responseEnd = 0L;
+            boolean waiting = false;
+            java.io.InputStream raw = session.socket.getInputStream();
+            int frames = 0;
+            while (System.nanoTime() < deadline && frames < 240) {
                 if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
                     report.end = "Suivi interrompu par l'utilisateur."; return report;
                 }
-                if (System.nanoTime() >= deadline) break;
-                send(session.socket, envelope(STATUS, session.mac));
-                report.pollRequests++;
-                // Do not reuse a socket after any incomplete frame or read timeout.
-                long responseEnd = Math.min(deadline, System.nanoTime() + 9_000_000_000L);
-                java.io.InputStream input = new java.io.FilterInputStream(session.socket.getInputStream()) {
+                long now = System.nanoTime();
+                if (waiting && now >= responseEnd) {
+                    report.end = "Réponse 888 absente dans le délai. Aucun renvoi automatique.";
+                    return report;
+                }
+                if (!waiting && report.pollRequests < 6 && now >= nextRequest) {
+                    send(session.socket, envelope(STATUS, session.mac));
+                    report.pollRequests++;
+                    waiting = true;
+                    responseEnd = Math.min(deadline, System.nanoTime() + 9_000_000_000L);
+                }
+                // Wait for the first byte only. At this point a timeout is safe:
+                // no bytes of a frame have been consumed.
+                long idleEnd = Math.min(deadline, System.nanoTime() + 500_000_000L);
+                if (waiting) idleEnd = Math.min(idleEnd, responseEnd);
+                else if (report.pollRequests < 6) idleEnd = Math.min(idleEnd, nextRequest);
+                session.socket.setSoTimeout((int)Math.max(1L, (idleEnd-System.nanoTime()+999999L)/1000000L));
+                int first;
+                try { first = raw.read(); }
+                catch (SocketTimeoutException idle) { continue; }
+                if (first < 0) { report.end = "Connexion fermée par le robot."; return report; }
+                final long frameEnd = Math.min(waiting ? responseEnd : deadline,
+                    System.nanoTime() + 9_000_000_000L);
+                // The first byte is already read; include it in the decoder's input.
+                java.io.InputStream bounded = new java.io.FilterInputStream(raw) {
+                    private int prefix = first;
                     @Override public int read(byte[] b, int off, int len) throws IOException {
+                        if (len == 0) return 0;
                         if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())
                             throw new java.io.InterruptedIOException("Suivi interrompu");
-                        long remaining = responseEnd - System.nanoTime();
-                        if (remaining <= 0) throw new SocketTimeoutException();
-                        session.socket.setSoTimeout((int)Math.max(1L, (remaining + 999999L) / 1000000L));
+                        long remaining = frameEnd - System.nanoTime();
+                        if (remaining <= 0) throw new SocketTimeoutException("Trame incomplète");
+                        if (prefix >= 0) { b[off] = (byte)prefix; prefix = -1; return 1; }
+                        session.socket.setSoTimeout((int)Math.max(1L, (remaining+999999L)/1000000L));
                         return super.read(b, off, len);
                     }
                 };
-                boolean received = false;
-                for (int frame = 0; frame < 8; frame++) {
-                    Object reply = new JSONTokener(VeniiFrameCodec.decodeFrame(input, 1048576)).nextValue();
-                    report.observe(reply);
-                    if (extract(reply).containsKey(STATUS)) {
-                        report.pollResponses++;
-                        received = true;
-                        break;
-                    }
+                Object reply = new JSONTokener(VeniiFrameCodec.decodeFrame(bounded, 1048576)).nextValue();
+                frames++;
+                report.observe(reply);
+                if (waiting && extract(reply).containsKey(STATUS)) {
+                    waiting = false;
+                    report.pollResponses++;
+                    nextRequest = System.nanoTime() + 5_000_000_000L;
                 }
                 if (progress != null) progress.update(report.trackingSummary());
-                if (!received) { report.end = "Aucune réponse 888 dans la limite de trames."; return report; }
-                if (i < 5) {
-                    for (int delay = 0; delay < 10; delay++) {
-                        if (cancelled.getAsBoolean() || System.nanoTime() >= deadline) break;
-                        Thread.sleep(500);
-                    }
-                }
             }
-            report.end = "Suivi périodique terminé (requêtes limitées).";
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            report.end = "Suivi interrompu.";
+            report.end = frames >= 240 ? "Limite de 240 trames atteinte."
+                : "Fenêtre continue de 90 s terminée.";
         } catch (Exception failure) {
             report.end = "Suivi arrêté : " + failure.getClass().getSimpleName()
-                + ". Aucun renvoi automatique après erreur.";
+                + ". Aucun renvoi automatique après erreur ou trame incomplète.";
         } finally {
             report.position.discardRaw();
             report.trajectory.discardRaw();
