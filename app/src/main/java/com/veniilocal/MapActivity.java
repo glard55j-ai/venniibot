@@ -57,7 +57,7 @@ public final class MapActivity extends Activity {
     private java.util.List<MapZones.Zone> drawnZones = new java.util.ArrayList<>();
     private int selectedDrawn = -1, firstX = -1, firstY = -1;
     private boolean drawingZone;
-    private Button drawZoneButton, deleteDrawnButton;
+    private Button drawZoneButton, deleteDrawnButton, clearZoneLibraryButton;
     private TextView drawnZoneStatus;
     private LinearLayout drawnZoneList;
     private Button importTxtButton, importMapButton;
@@ -248,6 +248,9 @@ public final class MapActivity extends Activity {
         loadSnapshotButton.setOnClickListener(v -> loadSnapshot());
         deleteSnapshotButton = button(savedPanel, "Supprimer la sauvegarde");
         deleteSnapshotButton.setOnClickListener(v -> confirmDeleteSnapshot());
+        clearZoneLibraryButton = button(savedPanel, "Effacer toutes les annotations locales");
+        clearZoneLibraryButton.setOnClickListener(v -> confirmClearZoneLibrary());
+        migrateLegacyZones();
         refreshSnapshotButtons();
 
         LinearLayout importPanel = panel(root, 15);
@@ -603,6 +606,23 @@ public final class MapActivity extends Activity {
         else edit.putString("set_" + gridIdentity, MapZones.encode(drawnZones));
         edit.apply();
         refreshDrawnZones();
+        refreshSnapshotButtons();
+    }
+
+    private void confirmClearZoneLibrary() {
+        if (capturing || analyzing || snapshotBusy) return;
+        new android.app.AlertDialog.Builder(this).setTitle("Effacer toutes les annotations ?")
+            .setMessage("Les rectangles et leurs noms seront supprimés pour toutes les grilles, y compris celles qui ne sont plus disponibles. Les cinq cartes et les anciens brouillons de noms seront conservés. Cette action est irréversible.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Effacer", (d,w) -> {
+                if (capturing || analyzing || snapshotBusy) return;
+                zonePrefs().edit().clear().apply();
+                drawnZones.clear();
+                selectedDrawn = firstX = firstY = -1;
+                drawingZone = false;
+                refreshDrawnZones();
+                refreshSnapshotButtons();
+            }).show();
     }
 
     private void deleteDrawnZone() {
@@ -995,11 +1015,7 @@ public final class MapActivity extends Activity {
         return " • " + key + " (brut) : " + value;
     }
 
-    private android.util.AtomicFile snapshotFile() {
-        // Private internal no-backup storage: never included in Android Auto Backup.
-        return snapshotFile(snapshotSlot);
-    }
-
+    // Private internal no-backup storage: never included in Android Auto Backup.
     private android.util.AtomicFile snapshotFile(int slot) {
         if (slot < 0 || slot >= MAP_SLOTS) throw new IllegalArgumentException("Emplacement invalide");
         String filename = slot == 0 ? "kooma-map-v1.bin" : "kooma-map-slot-" + (slot+1) + ".bin";
@@ -1021,6 +1037,7 @@ public final class MapActivity extends Activity {
         loadSnapshotButton.setEnabled(idle && exists);
         deleteSnapshotButton.setEnabled(idle && exists);
         if (snapshotSelector != null) snapshotSelector.setEnabled(idle);
+        if (clearZoneLibraryButton != null) clearZoneLibraryButton.setEnabled(idle && countZoneSets() > 0);
         snapshotStatus.setText(snapshotBusy ? "Opération locale en cours…"
             : "Carte " + (snapshotSlot+1) + " : " + (exists ? "sauvegardée" : "vide")
                 + " • " + used + "/" + MAP_SLOTS + " emplacements utilisés.");
