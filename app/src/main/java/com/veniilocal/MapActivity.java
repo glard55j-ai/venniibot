@@ -62,7 +62,7 @@ public final class MapActivity extends Activity {
     private LinearLayout drawnZoneList;
     private Button importTxtButton, importMapButton;
     private Button captureShortButton, captureLongButton, copySummaryButton;
-    private TextView captureStatus, trackingStatus, localPositionStatus;
+    private TextView captureStatus, trackingStatus, localPositionStatus, localMapSettings;
     private Button pollButton, stopPollButton;
     private PositionPlot positionPlot;
     private volatile boolean pollCancelled;
@@ -144,6 +144,9 @@ public final class MapActivity extends Activity {
         add(trackingPanel, label("Suivi des signaux reçus pendant une écoute. Aucun parcours artificiel.", 12, MUTED, false), 6);
         trackingStatus = label("Aucune observation disponible. Lance une écoute LiDAR pour rechercher les rapports 1600 et 1599.", 13, TEXT, false);
         add(trackingPanel, trackingStatus, 8);
+        add(trackingPanel, label("État de la collecte de carte", 16, TEXT, true), 10);
+        localMapSettings = label("1707 et 889 : non observés. Lance une collecte pour lire les valeurs.", 13, MUTED, false);
+        add(trackingPanel, localMapSettings, 6);
         pollButton = button(trackingPanel, "Collecte carte et positions (90 s max.)");
         pollButton.setOnClickListener(v -> captureLidar(45, true));
         stopPollButton = button(trackingPanel, "Arrêter le suivi");
@@ -329,6 +332,7 @@ public final class MapActivity extends Activity {
         localPositionStatus.setText(repeated ? "Lecture des coordonnées en cours…"
             : "Les coordonnées privées ne sont pas retenues pendant l'écoute passive.");
         safeCaptureSummary = null;
+        localMapSettings.setText("Lecture des rapports 1707 et 889 en cours…");
         updateCaptureButtons();
         // Prevent a previously imported map being mistaken for the current live scan.
         setActiveGrid(null, 0, 0);
@@ -389,11 +393,13 @@ public final class MapActivity extends Activity {
                     if (repeated) localPositionStatus.setText("Aucune coordonnée : connexion impossible.");
                     captureStatus.setText(failed);
                     trackingStatus.setText("Aucune observation : connexion impossible.");
+                    localMapSettings.setText("1707 et 889 : connexion impossible, aucune valeur reçue.");
                     heading.setText("AUCUNE CARTE REÇUE");
                     metadata.setText("Impossible d'observer le robot pendant cette tentative.");
                     importResult.setText("Aucun fichier ni carte reçu lors de cette tentative.");
                 } else if (result != null) {
                     safeCaptureSummary = result.summary();
+                    localMapSettings.setText(result.localMapSettings());
                     trackingStatus.setText("RÉSULTAT DE LA DERNIÈRE OBSERVATION\n" + result.trackingSummary());
                     if (repeated) {
                         localPositionStatus.setText(result.localPositionDetails()
