@@ -71,6 +71,10 @@ public final class MapActivity extends Activity {
     private boolean analyzing, snapshotBusy;
     private Button saveSnapshotButton, loadSnapshotButton, deleteSnapshotButton;
     private TextView snapshotStatus;
+    private android.widget.Spinner snapshotSelector;
+    private int snapshotSlot = 0;
+    private static final int MAP_SLOTS = 5;
+    private static final int MAX_ZONE_SETS = 12;
     private String safeCaptureSummary;
     private Button rotateBtn, paletteBtn, zoomInBtn, zoomOutBtn, zoomFitBtn, exportBtn;
     private MapPreviewView mapView;
@@ -221,8 +225,21 @@ public final class MapActivity extends Activity {
         root.addView(mapCard, 2);
 
         LinearLayout savedPanel = panel(root, 15);
-        add(savedPanel, label("Ma carte sauvegardée", 18, TEXT, true), 0);
-        add(savedPanel, label("Un emplacement privé sur ce téléphone. Une grille sauvegardée n'est jamais présentée comme une carte en direct. Les données ne sont pas synchronisées.", 12, MUTED, false), 6);
+        add(savedPanel, label("Mes cartes sauvegardées", 18, TEXT, true), 0);
+        add(savedPanel, label("Cinq emplacements privés. Choisis un emplacement avant d'enregistrer ou d'ouvrir une grille. Aucune synchronisation.", 12, MUTED, false), 6);
+        snapshotSelector = new android.widget.Spinner(this);
+        android.widget.ArrayAdapter<String> slots = new android.widget.ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item,
+            new String[]{"Carte 1 (ancienne sauvegarde)", "Carte 2", "Carte 3", "Carte 4", "Carte 5"});
+        slots.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        snapshotSelector.setAdapter(slots);
+        add(savedPanel, snapshotSelector, 8);
+        snapshotSelector.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int position, long id) {
+                if (!snapshotBusy) { snapshotSlot = position; refreshSnapshotButtons(); }
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
         snapshotStatus = label("Vérification de la sauvegarde locale…", 13, TEXT, false);
         add(savedPanel, snapshotStatus, 9);
         saveSnapshotButton = button(savedPanel, "Sauvegarder la grille affichée");
@@ -472,6 +489,23 @@ public final class MapActivity extends Activity {
         return getSharedPreferences("kooma_grid_zones_v1", MODE_PRIVATE);
     }
 
+    private int countZoneSets() {
+        int n = 0;
+        for (String key : zonePrefs().getAll().keySet()) if (key.startsWith("set_")) n++;
+        return n;
+    }
+
+    private void migrateLegacyZones() {
+        android.content.SharedPreferences p = zonePrefs();
+        String old = p.getString("grid", "");
+        String data = p.getString("zones", "");
+        if (old.isEmpty()) return;
+        android.content.SharedPreferences.Editor edit = p.edit();
+        if (old.matches("[A-Za-z0-9_-]{43}") && !data.isEmpty() && !p.contains("set_" + old))
+            edit.putString("set_" + old, data);
+        edit.remove("grid").remove("zones").apply();
+    }
+
     private boolean zoneIdle() {
         return activeCells != null && gridIdentity != null && !capturing && !analyzing && !snapshotBusy;
     }
@@ -479,9 +513,8 @@ public final class MapActivity extends Activity {
     private void bindDrawnZones() {
         gridIdentity = MapZones.fingerprint(activeCells, activeWidth, activeHeight,
             activeResolution, activeXMin, activeYMin);
-        if (gridIdentity.equals(zonePrefs().getString("grid", "")))
-            drawnZones = MapZones.decode(zonePrefs().getString("zones", ""), activeWidth, activeHeight);
-        else drawnZones = new java.util.ArrayList<>();
+        migrateLegacyZones();
+        drawnZones = MapZones.decode(zonePrefs().getString("set_" + gridIdentity, ""), activeWidth, activeHeight);
         selectedDrawn = firstX = firstY = -1;
         drawingZone = false;
         refreshDrawnZones();
@@ -546,13 +579,7 @@ public final class MapActivity extends Activity {
                 if (!zoneIdle() || !identity.equals(gridIdentity) || drawnZones.size() >= MapZones.LIMIT) return;
                 try {
                     MapZones.Zone z = new MapZones.Zone(name.getText().toString(), x1,y1,x2,y2,activeWidth,activeHeight);
-                    String previous = zonePrefs().getString("grid", "");
-                    if (!previous.isEmpty() && !previous.equals(identity) && !zonePrefs().getString("zones", "").isEmpty()) {
-                        new android.app.AlertDialog.Builder(this).setTitle("Remplacer les zones de l'autre grille ?")
-                            .setMessage("Un seul ensemble de zones est conservé. Les zones précédentes ne seront jamais transférées vers cette grille.")
-                            .setNegativeButton("Annuler", null)
-                            .setPositiveButton("Remplacer", (d,w) -> addDrawnZone(identity,z)).show();
-                    } else addDrawnZone(identity,z);
+                    addDrawnZone(identity,z);
                 } catch (IllegalArgumentException invalid) {
                     android.widget.Toast.makeText(this, "Nom ou zone invalide", android.widget.Toast.LENGTH_SHORT).show();
                 }
@@ -561,13 +588,20 @@ public final class MapActivity extends Activity {
 
     private void addDrawnZone(String identity, MapZones.Zone zone) {
         if (!zoneIdle() || !identity.equals(gridIdentity) || drawnZones.size() >= MapZones.LIMIT) return;
+        if (!zonePrefs().contains("set_" + identity) && countZoneSets() >= MAX_ZONE_SETS) {
+            android.widget.Toast.makeText(this, "Limite de 12 ensembles atteinte. Supprime les zones d'une ancienne grille pour libérer un ensemble.", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
         drawnZones.add(zone);
         selectedDrawn = drawnZones.size()-1;
         persistDrawnZones();
     }
 
     private void persistDrawnZones() {
-        zonePrefs().edit().putString("grid",gridIdentity).putString("zones",MapZones.encode(drawnZones)).apply();
+        android.content.SharedPreferences.Editor edit = zonePrefs().edit();
+        if (drawnZones.isEmpty()) edit.remove("set_" + gridIdentity);
+        else edit.putString("set_" + gridIdentity, MapZones.encode(drawnZones));
+        edit.apply();
         refreshDrawnZones();
     }
 
@@ -963,40 +997,55 @@ public final class MapActivity extends Activity {
 
     private android.util.AtomicFile snapshotFile() {
         // Private internal no-backup storage: never included in Android Auto Backup.
-        return new android.util.AtomicFile(new java.io.File(getNoBackupFilesDir(), "kooma-map-v1.bin"));
+        return snapshotFile(snapshotSlot);
+    }
+
+    private android.util.AtomicFile snapshotFile(int slot) {
+        if (slot < 0 || slot >= MAP_SLOTS) throw new IllegalArgumentException("Emplacement invalide");
+        String filename = slot == 0 ? "kooma-map-v1.bin" : "kooma-map-slot-" + (slot+1) + ".bin";
+        return new android.util.AtomicFile(new java.io.File(getNoBackupFilesDir(), filename));
+    }
+
+    private boolean snapshotExists(int slot) {
+        java.io.File base = snapshotFile(slot).getBaseFile();
+        return base.isFile() || new java.io.File(base.getPath() + ".bak").isFile();
     }
 
     private void refreshSnapshotButtons() {
         if (snapshotStatus == null || deleteSnapshotButton == null) return;
-        java.io.File base = snapshotFile().getBaseFile();
-        boolean exists = base.isFile() || new java.io.File(base.getPath() + ".bak").isFile();
+        boolean exists = snapshotExists(snapshotSlot);
+        int used = 0;
+        for (int i=0;i<MAP_SLOTS;i++) if (snapshotExists(i)) used++;
         boolean idle = !capturing && !analyzing && !snapshotBusy;
         saveSnapshotButton.setEnabled(idle && activeCells != null);
         loadSnapshotButton.setEnabled(idle && exists);
         deleteSnapshotButton.setEnabled(idle && exists);
+        if (snapshotSelector != null) snapshotSelector.setEnabled(idle);
         snapshotStatus.setText(snapshotBusy ? "Opération locale en cours…"
-            : exists ? "Une sauvegarde privée est disponible (intégrité contrôlée à l'ouverture)."
-            : "Aucune grille sauvegardée sur ce téléphone.");
+            : "Carte " + (snapshotSlot+1) + " : " + (exists ? "sauvegardée" : "vide")
+                + " • " + used + "/" + MAP_SLOTS + " emplacements utilisés.");
     }
 
     private void confirmSaveSnapshot() {
         if (capturing || analyzing || snapshotBusy || activeCells == null) return;
+        final int slot = snapshotSlot;
         new android.app.AlertDialog.Builder(this)
-            .setTitle("Sauvegarder la grille ?")
-            .setMessage("Cette opération conserve les octets bruts dans l'espace privé de l'application et remplace la sauvegarde précédente. Aucun transfert réseau. Le plan peut être sensible.")
+            .setTitle("Sauvegarder dans Carte " + (slot+1) + " ?")
+            .setMessage((snapshotExists(slot) ? "La grille précédente de cet emplacement sera remplacée. " : "")
+                + "Stockage privé, aucun transfert réseau. Les zones restent liées à leur grille exacte.")
             .setNegativeButton("Annuler", null)
-            .setPositiveButton("Sauvegarder", (dialog, which) -> saveSnapshot())
+            .setPositiveButton("Sauvegarder", (dialog, which) -> saveSnapshot(slot))
             .show();
     }
 
-    private void saveSnapshot() {
+    private void saveSnapshot(int slot) {
         if (capturing || analyzing || snapshotBusy || activeCells == null) return;
         final MapSnapshot snapshot = new MapSnapshot(activeWidth, activeHeight,
             System.currentTimeMillis(), activeCells, activeResolution, activeXMin, activeYMin);
         snapshotBusy = true;
         updateCaptureButtons();
         io.execute(() -> {
-            android.util.AtomicFile file = snapshotFile();
+            android.util.AtomicFile file = snapshotFile(slot);
             java.io.FileOutputStream out = null;
             boolean saved = false;
             try {
@@ -1031,10 +1080,11 @@ public final class MapActivity extends Activity {
         if (capturing || analyzing || snapshotBusy) return;
         snapshotBusy = true;
         updateCaptureButtons();
+        final int slot = snapshotSlot;
         io.execute(() -> {
             MapSnapshot snapshot = null;
             String analysis = null;
-            try (InputStream in = snapshotFile().openRead()) {
+            try (InputStream in = snapshotFile(slot).openRead()) {
                 snapshot = MapSnapshot.read(in);
                 analysis = MapGridStatistics.summarize(snapshot.cells, 8);
             } catch (Exception failure) {
@@ -1050,7 +1100,7 @@ public final class MapActivity extends Activity {
                     activeXMin = loaded.xMin;
                     activeYMin = loaded.yMin;
                     bindDrawnZones();
-                    heading.setText("GRILLE SAUVEGARDÉE — PAS EN DIRECT");
+                    heading.setText("CARTE " + (slot+1) + " SAUVEGARDÉE — PAS EN DIRECT");
                     String date = java.text.DateFormat.getDateTimeInstance().format(
                         new java.util.Date(loaded.savedAt));
                     metadata.setText(loaded.width + " × " + loaded.height + " cellules • enregistrée le " + date
@@ -1068,13 +1118,14 @@ public final class MapActivity extends Activity {
 
     private void confirmDeleteSnapshot() {
         if (capturing || analyzing || snapshotBusy) return;
+        final int slot = snapshotSlot;
         new android.app.AlertDialog.Builder(this)
-            .setTitle("Supprimer la grille sauvegardée ?")
+            .setTitle("Supprimer Carte " + (slot+1) + " ?")
             .setMessage("Seule la sauvegarde de KOOMA-I sur ce téléphone sera supprimée. Aucune commande ne sera envoyée au robot. L'aperçu ouvert, le cas échéant, reste temporairement en mémoire.")
             .setNegativeButton("Annuler", null)
             .setPositiveButton("Supprimer", (dialog, which) -> {
                 if (capturing || analyzing || snapshotBusy) return;
-                snapshotFile().delete();
+                snapshotFile(slot).delete();
                 refreshSnapshotButtons();
             }).show();
     }
