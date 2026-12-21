@@ -280,6 +280,12 @@ public final class KoomaHomeActivity extends Activity {
         if (canOpenNetworkScreen()) startActivity(new Intent(this, MapActivity.class));
     }
 
+    private void addDemo() {
+        Button demo = button("Simulation hors ligne", false);
+        demo.setOnClickListener(v -> startActivity(new Intent(this, SimulationActivity.class)));
+        add(contents, demo, 10);
+    }
+
     private void showRobot() {
         sectionTitle("Mon Veniibot N1 Max", "Commandes réelles • connexion locale");
 
@@ -308,6 +314,7 @@ public final class KoomaHomeActivity extends Activity {
         readButton.setOnClickListener(v -> readRobotStatus());
         add(summary, text(automaticStatus ? "Actualisation automatique activée" : "Actualisation manuelle • réglable dans Réglages", 11, SUBTLE, false), 5);
         add(contents, summary, 10);
+        addDemo();
 
         LinearLayout control = vertical(12);
         control.setBackground(outlined(Color.WHITE, 18, LINE));
@@ -579,6 +586,7 @@ public final class KoomaHomeActivity extends Activity {
         add(mapCard, open, 13);
         open.setOnClickListener(v -> openExistingMap());
         add(contents, mapCard, 18);
+        addDemo();
         showDraftCards(KoomaDraftStore.ZONES);
         add(contents, text("L'écoute LiDAR reste disponible dans l'explorateur. Les diagnostics avancés sont dans Réglages.", 12, SUBTLE, false), 12);
     }

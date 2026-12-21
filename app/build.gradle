@@ -8,8 +8,8 @@ android {
         applicationId 'com.veniilocal.app'
         minSdk 26
         targetSdk 36
-        versionCode 41
-        versionName '6.3-map-transport'
+        versionCode 42
+        versionName '6.4-simulation'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
